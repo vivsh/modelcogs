@@ -1,0 +1,34 @@
+name: modelcogs
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  standalone:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Verify isolated sources and unpacked archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/build"
+          cargo fmt --check
+          cargo metadata --all-features --format-version 1 | jq -e '
+            (.workspace_members | length == 1) and
+            (.resolve.root == .workspace_members[0]) and
+            all(.packages[]; .source == null or (.source | startswith("registry+"))) and
+            ([.packages[] | select(.source == null)] | length == 1)'
+          cargo test --no-default-features
+          cargo test
+          cargo test --no-default-features --features testing
+          cargo clippy --all-features --all-targets -- -D warnings
+          RUSTDOCFLAGS="-D warnings -D missing-docs" cargo doc --no-deps --all-features
+          cargo package --no-verify
+          mkdir "$RUNNER_TEMP/package"
+          tar --strip-components=1 -C "$RUNNER_TEMP/package" -xf "$CARGO_TARGET_DIR"/package/*.crate
+          cd "$RUNNER_TEMP/package"
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/package-build"
+          cargo test --features local-face-detection && cargo test --all-features

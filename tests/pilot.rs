@@ -1,0 +1,158 @@
+use modelcogs::{JobOperation, JobReceipt, images::ImageRequest};
+const REQUEST: &[u8] = include_bytes!("fixtures/request.json");
+const RECEIPT: &[u8] = include_bytes!("fixtures/receipt.json");
+
+#[test]
+fn saved_requests_and_receipts_keep_their_wire_forms() {
+    let request: ImageRequest = serde_json::from_slice(REQUEST).unwrap();
+    let receipt: JobReceipt = serde_json::from_slice(RECEIPT).unwrap();
+    assert_eq!(serde_json::to_vec(&request).unwrap(), REQUEST);
+    assert_eq!(serde_json::to_vec(&receipt).unwrap(), RECEIPT);
+    for wire in [
+        r#""music""#,
+        r#"{"music":{"count":2}}"#,
+        r#"{"voice_clone":{"transcript":null}}"#,
+        r#"{"voice_clone":{"transcript":"hello","voice_id":"agent"}}"#,
+    ] {
+        let op: JobOperation = serde_json::from_str(wire).unwrap();
+        assert_eq!(serde_json::to_string(&op).unwrap(), wire);
+    }
+}
+
+#[cfg(feature = "testing")]
+#[tokio::test]
+async fn receipt_validation_precedes_poll_without_new_submission() {
+    use modelcogs::{JobStatus, images::ImageResponse, testing::ModelMock};
+    let model = "fal:///studio/illustration";
+    let mock = ModelMock::builder()
+        .image(model)
+        .poll(
+            "001",
+            JobStatus::Succeeded(ImageResponse::new(vec![
+                modelcogs::images::ImageData::Url {
+                    url: "https://example.org/city.png".into(),
+                },
+            ])),
+        )
+        .build()
+        .unwrap();
+    let client = mock
+        .registry()
+        .unwrap()
+        .image(model, Default::default())
+        .await
+        .unwrap();
+    let receipt: JobReceipt = serde_json::from_slice(RECEIPT).unwrap();
+    let mut wrong = receipt.clone();
+    wrong.operation = JobOperation::Video;
+    assert!(client.poll(&wrong).await.is_err());
+    assert!(mock.calls().unwrap().is_empty());
+    assert!(matches!(
+        client.poll(&receipt).await.unwrap(),
+        JobStatus::Succeeded(_)
+    ));
+    mock.verify().unwrap();
+}
+
+#[cfg(feature = "testing")]
+#[tokio::test]
+async fn unexpected_call_history_is_bounded_and_cannot_consume_a_step() {
+    use modelcogs::testing::ModelMock;
+    let model = "fal:///studio/illustration";
+    let mock = ModelMock::builder()
+        .image(model)
+        .job("001")
+        .matching("city", |r| r.prompt() == "city")
+        .finish()
+        .build()
+        .unwrap();
+    let client = mock
+        .registry()
+        .unwrap()
+        .image(model, Default::default())
+        .await
+        .unwrap();
+    for _ in 0..64 {
+        assert!(
+            client
+                .submit(&ImageRequest::new("sea".into()))
+                .await
+                .is_err()
+        );
+    }
+    assert_eq!(mock.calls().unwrap().len(), 32);
+    client
+        .submit(&serde_json::from_slice(REQUEST).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(mock.calls().unwrap().len(), 33);
+    assert!(mock.verify().is_err());
+}
+
+#[cfg(feature = "local-face-detection")]
+#[tokio::test]
+async fn refuses_invalid_weights() {
+    assert!(
+        modelcogs::vision::FaceDetector::human("tests/fixtures/request.json")
+            .await
+            .is_err()
+    );
+}
+
+#[cfg(feature = "testing")]
+#[tokio::test]
+async fn missing_image_fails_the_requested_count() {
+    use modelcogs::{JobStatus, images::ImageResponse, testing::ModelMock};
+    let model = "fal:///studio/illustration";
+    let mock = ModelMock::builder()
+        .image(model)
+        .poll("001", JobStatus::Succeeded(ImageResponse::new(vec![])))
+        .build()
+        .unwrap();
+    let client = mock
+        .registry()
+        .unwrap()
+        .image(model, Default::default())
+        .await
+        .unwrap();
+    let receipt: JobReceipt = serde_json::from_slice(RECEIPT).unwrap();
+    let error = client.poll(&receipt).await.unwrap_err();
+    assert!(error.to_string().contains("requested 1 images, received 0"));
+}
+
+#[cfg(feature = "testing")]
+#[tokio::test]
+async fn wrong_external_response_type_does_not_consume_a_step() {
+    use modelcogs::testing::{ModelMock, Reply};
+    let mock = ModelMock::builder()
+        .external(
+            "custom.decode",
+            3usize,
+            Reply::ok(Ok::<_, std::io::Error>(42u32)),
+        )
+        .build()
+        .unwrap();
+    let input = String::from("abc");
+    let matches = |len: &usize, request: &&str| *len == request.len();
+    let wrong = mock
+        .run_external(
+            "custom.decode",
+            input.as_str(),
+            matches,
+            |_, _: String| async { Ok::<_, std::io::Error>(()) },
+        )
+        .await;
+    assert!(wrong.is_err());
+    let result = mock
+        .run_external(
+            "custom.decode",
+            input.as_str(),
+            matches,
+            |_, value: u32| async move { Ok::<_, std::io::Error>(value) },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(result, 42);
+    assert!(mock.verify().is_err());
+}
