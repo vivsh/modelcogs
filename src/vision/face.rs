@@ -1,21 +1,6 @@
-//! Borrowed inference requests and reusable detector.
-use super::{ImageInput, Rect};
-use crate::ModelError;
-use std::{future::Future, path::PathBuf};
-pub(crate) mod private {
-    pub trait Sealed {}
-}
+//! Face detection in encoded source coordinates.
+use crate::vision::{ImageInput, LocalRequest, Rect, client::private};
 
-/// An operation whose result is determined by its request type.
-pub trait LocalRequest: private::Sealed + Send {
-    /// Value returned after successful validation and execution.
-    type Output: Send;
-}
-/// Typed execution boundary for clients and consumer-owned mocks.
-pub trait ExecuteLocal<R: LocalRequest>: Sync {
-    /// Runs one operation to completion or returns its diagnostic.
-    fn execute(&self, request: R) -> impl Future<Output = Result<R::Output, ModelError>> + Send;
-}
 /// Detects faces in a still image borrowed through execution.
 #[derive(Debug, Clone, Copy)]
 pub struct DetectFaces<'a> {
@@ -71,44 +56,35 @@ impl LocalRequest for DetectFaces<'_> {
     type Output = Vec<DetectedFace>;
 }
 
-/// Reusable detector owning one backend, including its compiled model.
-pub struct FaceDetector {
-    inner: Box<dyn ErasedFaces>,
-}
+super::client::vision_client!(
+    FaceDetectionOptions,
+    face_detection,
+    FaceDetector,
+    ErasedFaces,
+    DetectFaces,
+    Vec<DetectedFace>,
+    "face detection"
+);
+
 impl FaceDetector {
-    /// Loads and verifies the human face model from a local file.
-    pub async fn human(path: impl Into<PathBuf>) -> Result<Self, ModelError> {
-        super::onnx::open(path.into(), super::onnx::ModelKind::Human).await
+    /// Opens a local YuNet human face model. Missing or incompatible ONNX files fail before inference.
+    pub async fn human(path: impl Into<std::path::PathBuf>) -> Result<Self, crate::ModelError> {
+        let url = crate::ModelUrl::parse(crate::local_models::YUNET)?;
+        crate::registry::ProviderFactory::create(
+            &crate::registry::BuiltinProviderFactory,
+            &url,
+            FaceDetectionOptions::default().with_model_file(path),
+        )
+        .await
     }
-    /// Loads and verifies the anime face model from a local file.
-    pub async fn anime(path: impl Into<PathBuf>) -> Result<Self, ModelError> {
-        super::onnx::open(path.into(), super::onnx::ModelKind::Anime).await
-    }
-    /// Injects a backend without opening model files.
-    pub fn from_backend<B: for<'a> ExecuteLocal<DetectFaces<'a>> + Send + 'static>(
-        backend: B,
-    ) -> Self {
-        Self {
-            inner: Box::new(backend),
-        }
-    }
-    /// Executes a borrowed image request on this detector.
-    pub async fn execute(&self, request: DetectFaces<'_>) -> Result<Vec<DetectedFace>, ModelError> {
-        self.inner.detect(request).await
-    }
-}
-impl ExecuteLocal<DetectFaces<'_>> for FaceDetector {
-    async fn execute(&self, request: DetectFaces<'_>) -> Result<Vec<DetectedFace>, ModelError> {
-        self.execute(request).await
-    }
-}
-type Detection<'a> =
-    std::pin::Pin<Box<dyn Future<Output = Result<Vec<DetectedFace>, ModelError>> + Send + 'a>>;
-trait ErasedFaces: Send + Sync {
-    fn detect<'a>(&'a self, request: DetectFaces<'a>) -> Detection<'a>;
-}
-impl<B: for<'a> ExecuteLocal<DetectFaces<'a>> + Send> ErasedFaces for B {
-    fn detect<'a>(&'a self, request: DetectFaces<'a>) -> Detection<'a> {
-        Box::pin(self.execute(request))
+    /// Opens a local AnimeFace model. Missing or incompatible ONNX files fail before inference.
+    pub async fn anime(path: impl Into<std::path::PathBuf>) -> Result<Self, crate::ModelError> {
+        let url = crate::ModelUrl::parse(crate::local_models::ANIME_FACE)?;
+        crate::registry::ProviderFactory::create(
+            &crate::registry::BuiltinProviderFactory,
+            &url,
+            FaceDetectionOptions::default().with_model_file(path),
+        )
+        .await
     }
 }

@@ -1,68 +1,21 @@
-//! Typed extension operations. Only the stored matcher and response are type erased.
+//! Application-owned steps use the same plan, validation and completion as built-in calls.
 use super::{
-    ModelMock, ModelMockBuilder,
-    engine::{Key, mismatch},
+    ModelMock, ModelMockBuilder, Reply,
+    operation::Operation,
+    scenario::mismatch,
+    script::{Check, Input, Invocation, Key, Plan, Predicate},
 };
 use crate::{ErrorKind, ModelError};
-use std::{future::Future, time::Duration};
+use std::{
+    any::{Any, TypeId},
+    future::Future,
+};
 
-pub(super) type Predicate<R> = Box<dyn Fn(&R) -> bool + Send + Sync>;
-/// Scripted success, error, delay or expected cancellation.
-pub struct Reply<R, T> {
-    pub(super) result: Result<T, ModelError>,
-    pub(super) checks: Vec<Predicate<R>>,
-    pub(super) description: String,
-    pub(super) delay: Duration,
-    pub(super) cancelled: bool,
-}
-impl<R, T> Reply<R, T> {
-    /// Complete successfully with this value.
-    pub fn ok(value: T) -> Self {
-        Self::new(Ok(value))
-    }
-    /// Return an expected failure.
-    pub fn error(error: ModelError) -> Self {
-        Self::new(Err(error))
-    }
-    fn new(result: Result<T, ModelError>) -> Self {
-        Self {
-            result,
-            checks: Vec::new(),
-            description: String::new(),
-            delay: Duration::ZERO,
-            cancelled: false,
-        }
-    }
-    /// Wait until dropped. Combining this with a delay fails at build time.
-    pub fn cancelled() -> Self {
-        Self {
-            cancelled: true,
-            ..Self::error(mismatch("cancelled operation has no result"))
-        }
-    }
-    /// Wait after reservation, before application of this reply.
-    pub fn after(mut self, delay: Duration) -> Self {
-        self.delay = delay;
-        self
-    }
-    /// Require a pure check. The check may run again if eligibility changes.
-    pub fn matching(
-        mut self,
-        label: &str,
-        check: impl Fn(&R) -> bool + Send + Sync + 'static,
-    ) -> Self {
-        if !self.description.is_empty() {
-            self.description.push_str(", ");
-        }
-        self.description.push_str(label);
-        self.checks.push(Box::new(check));
-        self
-    }
-}
-impl<R, T> From<T> for Reply<R, T> {
-    fn from(value: T) -> Self {
-        Self::ok(value)
-    }
+fn key<T: 'static, E: 'static>(name: &'static str) -> Key {
+    Key::new(
+        "external",
+        Operation::External(name, TypeId::of::<Result<T, E>>()),
+    )
 }
 
 impl ModelMockBuilder {
@@ -86,14 +39,15 @@ impl ModelMockBuilder {
         {
             self.errors.push("invalid external operation name".into());
         }
-        self.push(
-            Key::new("external", operation),
-            reply.description,
-            (matcher, reply.checks),
-            reply.result,
-            reply.delay,
-            reply.cancelled,
+        let mut draft = reply.draft(key::<T, E>(operation), |_| Some(&()), &mut self.errors);
+        draft.0.predicates.insert(
+            0,
+            Predicate {
+                description: operation.into(),
+                check: Check::External(Box::new(matcher)),
+            },
         );
+        self.segments.push(vec![Plan::Step(draft)]);
         self
     }
 }
@@ -117,13 +71,26 @@ impl ModelMock {
         O: Send,
         F: Future<Output = Result<O, E>> + Send,
     {
-        let key = Key::new("external", operation);
-        let mut claim = self
-            .claim::<(M, Vec<Predicate<()>>), Result<T, E>>(&key, |(m, checks)| {
-                matches(m, &request) && checks.iter().all(|check| check(&()))
-            })?;
+        let key = key::<T, E>(operation);
+        // Keep the borrow inside synchronous matching. A failed type check cannot reserve a step.
+        let mut claim = {
+            let check = |value: &dyn Any| {
+                value
+                    .downcast_ref::<M>()
+                    .is_some_and(|m| matches(m, &request))
+            };
+            self.claim_matching::<Result<T, E>>(
+                &key,
+                &Invocation::new(Input::External, None),
+                check,
+            )?
+        };
         claim.wait().await;
-        let result = match claim.take() {
+        let result = match claim
+            .result
+            .take()
+            .ok_or_else(|| mismatch("mock result was already consumed"))?
+        {
             Ok(Ok(value)) => {
                 let applied = apply(request, value).await;
                 if applied.is_err() {

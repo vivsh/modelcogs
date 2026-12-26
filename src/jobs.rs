@@ -1,11 +1,50 @@
 //! Receipts and outcomes for caller-owned provider jobs.
 
-#[cfg(feature = "testing")]
-use crate::ErrorKind;
-use crate::{ModelError, Provider};
+use crate::{ErrorKind, ModelError, Provider};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fmt;
+
+/// Rejects an unsupported callback or an invalid destination before dispatching generation.
+pub(crate) fn check_webhook_url(value: &str, supported: bool) -> Result<(), ModelError> {
+    if !supported {
+        return Err(ModelError::new(
+            ErrorKind::UnsupportedCapability,
+            "backend does not support per-request completion webhooks",
+        ));
+    }
+    webhook_url(value).map(|_| ())
+}
+
+/// Parses an absolute HTTPS callback destination without exposing its contents in errors.
+pub(crate) fn webhook_url(value: &str) -> Result<reqwest::Url, ModelError> {
+    let invalid = || {
+        ModelError::new(
+            ErrorKind::Validation,
+            "webhook_url must be an absolute HTTPS URL without credentials, whitespace or a fragment",
+        )
+    };
+    let (scheme, rest) = value.split_once("://").ok_or_else(invalid)?;
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    if !scheme.eq_ignore_ascii_case("https")
+        || authority.is_empty()
+        || authority.contains('@')
+        || value.contains('\\')
+    {
+        return Err(invalid());
+    }
+    let url = reqwest::Url::parse(value).map_err(|_| invalid())?;
+    if value.chars().any(|c| c.is_whitespace() || c.is_control())
+        || url.scheme() != "https"
+        || url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(invalid());
+    }
+    Ok(url)
+}
 
 /// Capability that issued a receipt. Voice decoders retain only required source text.
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -174,7 +213,6 @@ impl JobReceipt {
     }
 
     /// Verifies the receipt belongs to this provider, model and operation before network I/O.
-    #[cfg(feature = "testing")]
     pub(crate) fn validate(
         &self,
         provider: Provider,
@@ -240,4 +278,42 @@ pub enum JobStatus<T> {
     Succeeded(T),
     /// Provider confirmed terminal failure of this job.
     Failed(ModelError),
+}
+
+impl<T> JobStatus<T> {
+    /// Completes a typed result download while forwarding pending states and provider failures.
+    pub(crate) async fn finish<U, F: Future<Output = Result<U, ModelError>>>(
+        self,
+        decode: impl FnOnce(T) -> F,
+    ) -> Result<JobStatus<U>, ModelError> {
+        Ok(match self {
+            Self::Succeeded(value) => JobStatus::Succeeded(decode(value).await?),
+            Self::Queued {
+                queue_position,
+                retry_after,
+            } => JobStatus::Queued {
+                queue_position,
+                retry_after,
+            },
+            Self::Running { retry_after } => JobStatus::Running { retry_after },
+            Self::Failed(error) => JobStatus::Failed(error),
+        })
+    }
+}
+
+/// Classifies ambiguous post-dispatch failures while retaining transport and HTTP evidence.
+pub(crate) fn submit_error(error: ModelError) -> ModelError {
+    if matches!(
+        error.kind(),
+        ErrorKind::Transport
+            | ErrorKind::Timeout
+            | ErrorKind::InvalidResponse
+            | ErrorKind::Deserialize
+            | ErrorKind::Validation
+    ) || error.http_status().is_some_and(|s| s >= 500 || s == 408)
+    {
+        error.classified(ErrorKind::AcceptanceUnknown)
+    } else {
+        error
+    }
 }

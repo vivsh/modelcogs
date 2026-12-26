@@ -1,5 +1,7 @@
 //! Source rectangles and bounded, premultiplied CPU preprocessing.
+#[cfg(any(feature = "local-pose", feature = "local-face-detection"))]
 use super::codec;
+#[cfg(any(feature = "local-pose", feature = "local-face-detection"))]
 use image::{ImageResult, Rgba, RgbaImage, imageops};
 use std::{
     fmt,
@@ -78,6 +80,28 @@ pub(crate) fn iou([l, t, r, b]: [f32; 4], [ll, tt, rr, bb]: [f32; 4]) -> f32 {
     overlap / ((r - l) * (b - t) + (rr - ll) * (bb - tt) - overlap)
 }
 
+#[cfg(feature = "local-pose")]
+pub(crate) fn checked_crop(
+    op: &'static str,
+    crop: &Rect,
+    (w, h): (u32, u32),
+) -> Result<(), crate::ModelError> {
+    if crop.width == 0
+        || crop.height == 0
+        || crop.width > w
+        || crop.height > h
+        || crop.x > w - crop.width
+        || crop.y > h - crop.height
+    {
+        return Err(super::diagnostic::invalid(
+            op,
+            "crop must fit inside the original raster",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(any(feature = "local-face-detection", feature = "local-pose"))]
 /// Fit a display aspect into two positive bounds, rounding to the nearest pixel.
 pub(crate) fn contained(aspect: f64, w: u32, h: u32) -> (u32, u32) {
     let width = (f64::from(h) * aspect).round().clamp(1., f64::from(w));
@@ -85,11 +109,13 @@ pub(crate) fn contained(aspect: f64, w: u32, h: u32) -> (u32, u32) {
     (width as u32, height as u32)
 }
 
+#[cfg(feature = "local-face-detection")]
 /// Resample in premultiplied alpha so invisible RGB cannot bleed into visible edges.
 pub(crate) fn resize(src: RgbaImage, w: u32, h: u32) -> ImageResult<RgbaImage> {
     resize_with_filter(src, w, h, imageops::FilterType::CatmullRom)
 }
 
+#[cfg(any(feature = "local-pose", feature = "local-face-detection"))]
 pub(crate) fn resize_with_filter(
     src: RgbaImage,
     w: u32,

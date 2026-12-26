@@ -156,3 +156,47 @@ async fn wrong_external_response_type_does_not_consume_a_step() {
     assert_eq!(result, 42);
     assert!(mock.verify().is_err());
 }
+
+/// A pre-dispatch operation error never reaches the backend. A wrong model does and is recorded.
+#[cfg(feature = "testing")]
+#[tokio::test]
+async fn wrong_image_model_keeps_the_valid_poll_available_and_fails_verification() {
+    use modelcogs::{JobStatus, images::ImageResponse, testing::ModelMock};
+    let saved: JobReceipt = serde_json::from_slice(RECEIPT).unwrap();
+    let model = "fal:///studio/illustration";
+    let mock = ModelMock::builder()
+        .image(model)
+        .poll(
+            "001",
+            JobStatus::<ImageResponse>::Running { retry_after: None },
+        )
+        .build()
+        .unwrap();
+    let client = mock
+        .registry()
+        .unwrap()
+        .image(model, Default::default())
+        .await
+        .unwrap();
+    let mut wrong = saved.clone();
+    wrong.provider_model = "other".into();
+    assert!(client.poll(&wrong).await.is_err());
+    assert!(matches!(
+        client.poll(&saved).await.unwrap(),
+        JobStatus::Running { .. }
+    ));
+    let calls = mock.calls().unwrap();
+    assert_eq!(
+        calls
+            .iter()
+            .map(|call| (call.operation, call.matched))
+            .collect::<Vec<_>>(),
+        [("image.poll", false), ("image.poll", true)]
+    );
+    assert!(
+        mock.verify()
+            .unwrap_err()
+            .message()
+            .contains("binding mismatch")
+    );
+}

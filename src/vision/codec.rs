@@ -7,7 +7,7 @@ use std::{
     io::{self, BufRead, BufReader, Cursor, Seek, SeekFrom},
 };
 
-/// Translate native codec and filesystem errors with the failing source or watermark index.
+/// Translate native codec and filesystem errors with the failing image input index.
 pub(crate) fn failure(
     op: &'static str,
     stage: LocalStage,
@@ -27,7 +27,7 @@ pub(crate) fn failure(
     diagnostic.error(op, format!("Still image {stage:?} failed: {error}"))
 }
 
-pub(super) async fn blocking<T: Send + 'static>(
+async fn blocking<T: Send + 'static>(
     op: &'static str,
     stage: LocalStage,
     index: Option<usize>,
@@ -39,7 +39,7 @@ pub(super) async fn blocking<T: Send + 'static>(
         .map_err(|e| failure(op, stage, index, e))
 }
 
-pub(super) fn malformed(
+fn malformed(
     format: ImageFormat,
     reason: impl Into<Box<dyn std::error::Error + Send + Sync>>,
 ) -> ImageError {
@@ -51,8 +51,8 @@ pub(crate) fn buffer_limit(w: u32, h: u32, bytes_per_pixel: u64) -> ImageResult<
     image::Limits::default().reserve((u64::from(w) * u64::from(h)).saturating_mul(bytes_per_pixel))
 }
 
-/// Decode a complete PNG, including trailing chunks and checksums, and obtain its physical pixel aspect.
-fn png(reader: impl BufRead + Seek) -> ImageResult<(RgbaImage, f64)> {
+/// Decode a complete PNG, including trailing chunks and checksums.
+fn png(reader: impl BufRead + Seek) -> ImageResult<RgbaImage> {
     let bad = |e| match e {
         png::DecodingError::IoError(e) if e.kind() != io::ErrorKind::UnexpectedEof => {
             ImageError::IoError(e)
@@ -68,11 +68,6 @@ fn png(reader: impl BufRead + Seek) -> ImageResult<(RgbaImage, f64)> {
     let info = reader.info();
     let (w, h) = info.size();
     buffer_limit(w, h, 4)?;
-    // FFmpeg interprets the horizontal and vertical pHYs fields as the SAR numerator and denominator.
-    let aspect = info
-        .pixel_dims
-        .filter(|p| p.xppu > 0 && p.yppu > 0)
-        .map_or(1.0, |p| f64::from(p.xppu) / f64::from(p.yppu));
     if info.animation_control.is_some() {
         return Err(malformed(
             ImageFormat::Png,
@@ -85,10 +80,7 @@ fn png(reader: impl BufRead + Seek) -> ImageResult<(RgbaImage, f64)> {
     reader.finish().map_err(bad)?;
     let image = match frame.color_type {
         png::ColorType::Rgba => {
-            return Ok((
-                RgbaImage::from_raw(w, h, bytes).ok_or_else(invalid)?,
-                aspect,
-            ));
+            return RgbaImage::from_raw(w, h, bytes).ok_or_else(invalid);
         }
         png::ColorType::Rgb => {
             DynamicImage::ImageRgb8(image::RgbImage::from_raw(w, h, bytes).ok_or_else(invalid)?)
@@ -106,13 +98,11 @@ fn png(reader: impl BufRead + Seek) -> ImageResult<(RgbaImage, f64)> {
             ));
         }
     };
-    Ok((image.into_rgba8(), aspect))
+    Ok(image.into_rgba8())
 }
 
 /// Check the primary JPEG through its own EOI, skipping length-delimited metadata (including embedded thumbnails).
-/// FFmpeg uses the JFIF horizontal and vertical densities as its sample-aspect numerator and denominator.
-pub(super) fn jpeg_aspect(reader: &mut (impl BufRead + Seek)) -> ImageResult<f64> {
-    let mut aspect = 1.0;
+fn check_jpeg(reader: &mut (impl BufRead + Seek)) -> ImageResult<()> {
     loop {
         if reader.skip_until(0xff)? == 0 {
             return Err(malformed(
@@ -134,23 +124,10 @@ pub(super) fn jpeg_aspect(reader: &mut (impl BufRead + Seek)) -> ImageResult<f64
         let length = u16::from_be_bytes(length)
             .checked_sub(2)
             .ok_or_else(|| malformed(ImageFormat::Jpeg, "invalid JPEG marker length"))?;
-        if marker[0] == 0xe0 && length >= 12 {
-            let mut header = [0; 12];
-            reader.read_exact(&mut header)?;
-            if header.starts_with(b"JFIF\0") {
-                let x = u16::from_be_bytes([header[8], header[9]]);
-                let y = u16::from_be_bytes([header[10], header[11]]);
-                if x != 0 && y != 0 {
-                    aspect = f64::from(x) / f64::from(y);
-                }
-            }
-            reader.seek_relative(i64::from(length) - 12)?;
-        } else {
-            reader.seek_relative(i64::from(length))?;
-        }
+        reader.seek_relative(i64::from(length))?;
     }
     reader.rewind()?;
-    Ok(aspect)
+    Ok(())
 }
 
 /// Configure strict decoding and use the dimensions in the JPEG header to bound allocations.
@@ -165,9 +142,9 @@ fn jpeg_decoder<R: BufRead + Seek>(reader: R) -> zune_jpeg::JpegDecoder<R> {
 fn jpeg_error(error: zune_jpeg::errors::DecodeErrors) -> ImageError {
     malformed(ImageFormat::Jpeg, error.to_string())
 }
-/// Decode a JPEG in encoded coordinates, preserving its JFIF aspect for watermark fitting.
-fn jpeg(mut reader: impl BufRead + Seek) -> ImageResult<(RgbaImage, f64)> {
-    let aspect = jpeg_aspect(&mut reader)?;
+/// Decode a JPEG in encoded coordinates.
+fn jpeg(mut reader: impl BufRead + Seek) -> ImageResult<RgbaImage> {
+    check_jpeg(&mut reader)?;
     let mut decoder = jpeg_decoder(reader);
     decoder.decode_headers().map_err(jpeg_error)?;
     let (w, h) = decoder
@@ -178,23 +155,12 @@ fn jpeg(mut reader: impl BufRead + Seek) -> ImageResult<(RgbaImage, f64)> {
     let bytes = decoder.decode().map_err(jpeg_error)?;
     let pixels = RgbaImage::from_raw(w, h, bytes)
         .ok_or_else(|| malformed(ImageFormat::Jpeg, "incomplete RGBA raster"))?;
-    Ok((pixels, aspect))
+    Ok(pixels)
 }
 
-/// Require the selected codec for output verification and decode the entire still.
-fn read(
-    mut reader: impl BufRead + Seek,
-    expected: Option<ImageFormat>,
-) -> ImageResult<(RgbaImage, f64)> {
+/// Decode the complete still in encoded pixel coordinates, without display scaling.
+fn read(mut reader: impl BufRead + Seek) -> ImageResult<RgbaImage> {
     let format = image::guess_format(reader.fill_buf()?).ok();
-    if let Some(required) = expected
-        && format != Some(required)
-    {
-        return Err(malformed(
-            required,
-            "image signature does not match the requested format",
-        ));
-    }
     match format {
         Some(ImageFormat::Png) => png(reader),
         Some(ImageFormat::Jpeg) => jpeg(reader),
@@ -216,7 +182,7 @@ fn read(
             let (w, h) = decoder.dimensions();
             buffer_limit(w, h, 4)?;
             decoder.set_limits(image::Limits::default())?;
-            Ok((DynamicImage::from_decoder(decoder)?.into_rgba8(), 1.0))
+            Ok(DynamicImage::from_decoder(decoder)?.into_rgba8())
         }
         _ => Err(ImageError::Unsupported(
             image::error::UnsupportedError::from_format_and_kind(
@@ -235,22 +201,22 @@ pub(crate) async fn decode(
     stage: LocalStage,
     index: usize,
     source: ImageInput<'_>,
-    expected: Option<ImageFormat>,
-) -> Result<(RgbaImage, f64), ModelError> {
+) -> Result<RgbaImage, ModelError> {
     match source {
         ImageInput::File(path) => {
             let path = path.to_owned();
             blocking(op, stage, Some(index), move || {
-                read(BufReader::new(File::open(path)?), expected)
+                read(BufReader::new(File::open(path)?))
             })
             .await
         }
         ImageInput::Buffer(bytes) => {
             let bytes = bytes.to_vec();
-            blocking(op, stage, Some(index), move || {
-                read(Cursor::new(bytes), expected)
-            })
-            .await
+            blocking(op, stage, Some(index), move || read(Cursor::new(bytes))).await
         }
     }
 }
+
+#[cfg(test)]
+#[path = "tests/codec.rs"]
+mod tests;

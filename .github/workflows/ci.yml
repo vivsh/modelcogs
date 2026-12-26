@@ -15,6 +15,7 @@ jobs:
         run: |
           set -euo pipefail
           export CARGO_TARGET_DIR="$RUNNER_TEMP/build"
+          export LD_LIBRARY_PATH="$CARGO_TARGET_DIR/debug:${LD_LIBRARY_PATH:-}"
           cargo fmt --check
           cargo metadata --all-features --format-version 1 | jq -e '
             (.workspace_members | length == 1) and
@@ -31,4 +32,5 @@ jobs:
           tar --strip-components=1 -C "$RUNNER_TEMP/package" -xf "$CARGO_TARGET_DIR"/package/*.crate
           cd "$RUNNER_TEMP/package"
           export CARGO_TARGET_DIR="$RUNNER_TEMP/package-build"
+          export LD_LIBRARY_PATH="$CARGO_TARGET_DIR/debug"
           cargo test --features local-face-detection && cargo test --all-features

@@ -34,14 +34,14 @@ pub struct VisionDiagnostic {
     pub input_index: Option<usize>,
 }
 impl VisionDiagnostic {
-    pub(super) fn new(stage: LocalStage, issue: LocalIssue) -> Self {
+    pub(crate) fn new(stage: LocalStage, issue: LocalIssue) -> Self {
         Self {
             stage,
             issue,
             input_index: None,
         }
     }
-    pub(super) fn error(self, op: &'static str, message: impl Into<String>) -> ModelError {
+    pub(crate) fn error(self, op: &'static str, message: impl Into<String>) -> ModelError {
         let kind = match self.issue {
             LocalIssue::InvalidRequest => ErrorKind::Validation,
             LocalIssue::Io(..) => ErrorKind::Other,
@@ -51,10 +51,10 @@ impl VisionDiagnostic {
         ModelError::new(kind, message).with_vision(op, self)
     }
 }
-pub(super) fn invalid(op: &'static str, reason: &str) -> ModelError {
+pub(crate) fn invalid(op: &'static str, reason: &str) -> ModelError {
     VisionDiagnostic::new(LocalStage::Validation, LocalIssue::InvalidRequest).error(op, reason)
 }
-pub(super) fn io_error(op: &'static str, stage: LocalStage, e: io::Error) -> ModelError {
+pub(crate) fn io_error(op: &'static str, stage: LocalStage, e: io::Error) -> ModelError {
     VisionDiagnostic::new(stage, LocalIssue::Io(e.kind(), e.raw_os_error()))
         .error(op, format!("{stage:?} I/O failed: {e}"))
 }
