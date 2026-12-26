@@ -126,7 +126,7 @@ fn normalized(explicit_task: bool) -> impl crate::registry::Translator<VideoRequ
         if let Some(audio) = settings.generate_audio() {
             fields.insert("generate_audio".into(), json!(audio));
         }
-        if let Some(canvas) = settings.canvas() {
+        if let Some(canvas) = settings.geometry() {
             geometry.write(output, canvas)?;
         }
         if let Some(resolution) = settings.resolution() {
@@ -156,7 +156,7 @@ fn typed_inputs(
 
     let mut assets = Vec::new();
     let task = match request.input() {
-        VideoInput::TextToVideo | VideoInput::ReferenceToVideo { .. } => Some("generate"),
+        VideoInput::TextToVideo | VideoInput::ReferenceToVideo => Some("generate"),
         VideoInput::ImageToVideo {
             start_image,
             end_image,

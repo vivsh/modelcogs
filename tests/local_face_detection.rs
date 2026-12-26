@@ -162,11 +162,11 @@ impl ProviderFactory<FaceDetectionOptions> for FixtureDetector {
 /// The selected factory sees the file but can inject a mock without touching it.
 #[tokio::test]
 async fn registered_faces_outlive_the_registry() {
-    let registry = modelcogs::registry::ProviderRegistry::with_builtins()
+    let registry = modelcogs::registry::ProviderRegistry::with_builtin_transports()
         .with_face_detection_factory(Provider::Onnx, FixtureDetector)
         .unwrap();
     let client = registry
-        .face_detection(
+        .face_detection_with(
             modelcogs::local_models::YUNET,
             FaceDetectionOptions::default().with_model_file("mock.onnx"),
         )
@@ -217,18 +217,18 @@ async fn selected_face_factory_cannot_fall_back() {
             ))
         }
     }
-    let registry = modelcogs::registry::ProviderRegistry::with_builtins()
+    let registry = modelcogs::registry::ProviderRegistry::with_builtin_transports()
         .with_face_detection_factory(Provider::Onnx, Reject)
         .unwrap();
     let error = registry
-        .face_detection(modelcogs::local_models::YUNET, Default::default())
+        .face_detection_with(modelcogs::local_models::YUNET, Default::default())
         .await
         .err()
         .unwrap();
     assert_eq!(error.message(), "mock refused");
     assert_eq!(error.provider(), Some(&Provider::Onnx));
     let error = registry
-        .face_detection("onnx:///yunet?api_key_env=NO_SECRET", Default::default())
+        .face_detection_with("onnx:///yunet?api_key_env=NO_SECRET", Default::default())
         .await
         .err()
         .unwrap();
@@ -245,7 +245,7 @@ async fn selected_face_factory_cannot_fall_back() {
 #[ignore = "requires separately downloaded face model and fixture files"]
 async fn real_face_factories_keep_source_coordinates_and_scores() {
     let dir = fixtures();
-    let registry = modelcogs::registry::ProviderRegistry::with_builtins();
+    let registry = modelcogs::registry::ProviderRegistry::with_builtin_transports();
     for (url, model, input, expected, score) in [
         (
             modelcogs::local_models::YUNET,
@@ -263,7 +263,7 @@ async fn real_face_factories_keep_source_coordinates_and_scores() {
         ),
     ] {
         let client = registry
-            .face_detection(
+            .face_detection_with(
                 url,
                 FaceDetectionOptions::default().with_model_file(dir.join(model)),
             )

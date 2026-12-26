@@ -9,6 +9,7 @@ fn job(id: &str) -> JobReceipt {
         "fal-ai/video-model".into(),
         JobOperation::Video,
     )
+    .unwrap()
 }
 use serde_json::json;
 
@@ -29,7 +30,7 @@ async fn video_wait_preserves_failure_and_never_fetches_failed_result() {
         let (base, requests) = serve(vec![reply(body.clone())]);
         let JobStatus::Failed(error) =
             client::<dyn crate::registry::Translator<crate::video::VideoRequest>>(base)
-                .poll(&job("job-42"))
+                .poll(&job("job-42"), &::http::HeaderMap::new())
                 .await
                 .unwrap()
         else {
@@ -58,7 +59,7 @@ async fn failed_video_result_keeps_public_shape() {
     ]);
     let JobStatus::Failed(error) =
         client::<dyn crate::registry::Translator<crate::video::VideoRequest>>(base)
-            .poll(&job("job"))
+            .poll(&job("job"), &::http::HeaderMap::new())
             .await
             .unwrap()
     else {
@@ -86,12 +87,13 @@ async fn single_video_poll_distinguishes_check_failure_from_job_failure() {
         ),
     ]);
     let client = client::<dyn crate::registry::Translator<crate::video::VideoRequest>>(base);
-    let Err(check) = client.poll(&job("job")).await else {
+    let Err(check) = client.poll(&job("job"), &::http::HeaderMap::new()).await else {
         panic!("expected failed status check");
     };
     assert_eq!(check.http_status(), Some(503));
     assert_eq!(check.operation(), Some("video status"));
-    let Ok(JobStatus::Failed(failure)) = client.poll(&job("job")).await else {
+    let Ok(JobStatus::Failed(failure)) = client.poll(&job("job"), &::http::HeaderMap::new()).await
+    else {
         panic!("expected provider-declared terminal failure");
     };
     assert_eq!(failure.http_status(), Some(200));
@@ -119,7 +121,7 @@ async fn image_missing_required_output_is_invalid_response() {
          fields: &mut crate::registry::InputFields| image::translate(None, plan, fields),
     ));
     let error = backend
-        .generate_image(&ImageRequest::default())
+        .generate_and_wait(&ImageRequest::new(""), &::http::HeaderMap::new())
         .await
         .unwrap_err();
     assert_eq!(error.kind(), ErrorKind::InvalidResponse);
@@ -143,7 +145,7 @@ async fn video_unknown_status_is_not_remote_failure() {
         {
             let (base, calls) = serve(vec![reply(body)]);
             let error = client::<dyn crate::registry::Translator<crate::video::VideoRequest>>(base)
-                .poll(&job("job"))
+                .poll(&job("job"), &::http::HeaderMap::new())
                 .await
                 .unwrap_err();
             assert_eq!(error.kind(), ErrorKind::InvalidResponse);

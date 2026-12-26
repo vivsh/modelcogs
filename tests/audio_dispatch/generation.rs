@@ -22,6 +22,7 @@ fn job(operation: JobOperation) -> JobReceipt {
         "model".into(),
         operation,
     )
+    .unwrap()
 }
 
 impl SoundBackend for Studio {
@@ -35,40 +36,49 @@ impl SoundBackend for Studio {
         Ok(())
     }
 
-    /// Count construction before polling to catch eager selection of the plain hook.
-    fn submit(
-        &self,
-        request: &SoundRequest,
-    ) -> impl Future<Output = Result<Submission<AudioResponse>, ModelError>> + Send {
-        self.0.submit.fetch_add(1, Relaxed);
-        async move {
-            assert_eq!(request.settings().looped(), Some(false));
-            Ok(Submission::Complete(AudioResponse::new(AudioData::Url {
-                url: "https://example.test/sound".into(),
-            })))
-        }
+    /// Only the annotated hook acknowledges a queued sound.
+    fn supports_submit_headers(&self) -> bool {
+        true
     }
 
-    /// Only the annotated hook acknowledges a queued sound.
-    fn submit_with_headers(
+    fn submit(
         &self,
         request: &SoundRequest,
         headers: &HeaderMap,
     ) -> impl Future<Output = Result<Submission<AudioResponse>, ModelError>> + Send {
-        self.0.submit_headers.fetch_add(1, Relaxed);
+        if headers.is_empty() {
+            self.0.submit.fetch_add(1, Relaxed);
+        } else {
+            self.0.submit_headers.fetch_add(1, Relaxed);
+        }
         async move {
-            assert_eq!(headers["x-work"], "sound");
-            assert_eq!(
-                request.webhook_url.as_deref(),
-                Some("https://example.test/done")
-            );
-            Ok(Submission::Queued(job(JobOperation::Sound)))
+            if headers.is_empty() {
+                {
+                    assert_eq!(request.settings().looped(), Some(false));
+                    Ok(Submission::Complete(AudioResponse::new(AudioData::Url {
+                        url: "https://example.test/sound".into(),
+                    })))
+                }
+            } else {
+                {
+                    assert_eq!(headers["x-work"], "sound");
+                    assert_eq!(
+                        request.webhook_url.as_deref(),
+                        Some("https://example.test/done")
+                    );
+                    Ok(Submission::Queued(job(JobOperation::Sound)))
+                }
+            }
         }
     }
 
-    async fn poll(&self, receipt: &JobReceipt) -> Result<JobStatus<AudioResponse>, ModelError> {
+    async fn poll(
+        &self,
+        receipt: &JobReceipt,
+        _headers: &::http::HeaderMap,
+    ) -> Result<JobStatus<AudioResponse>, ModelError> {
         self.0.poll.fetch_add(1, Relaxed);
-        assert!(matches!(receipt.operation, JobOperation::Sound));
+        assert!(matches!(receipt.operation(), JobOperation::Sound));
         Ok(JobStatus::Running { retry_after: None })
     }
 }
@@ -84,66 +94,76 @@ impl MusicBackend for Studio {
         Ok(())
     }
 
-    fn submit(
-        &self,
-        _: &MusicRequest,
-    ) -> impl Future<Output = Result<Submission<AudioResponse>, ModelError>> + Send {
-        self.0.submit.fetch_add(1, Relaxed);
-        async { Ok(Submission::Queued(job(JobOperation::Music { count: None }))) }
+    /// Simulate loss of the submission acknowledgement with sensitive provider evidence.
+    fn supports_submit_headers(&self) -> bool {
+        true
     }
 
-    /// Simulate loss of the submission acknowledgement with sensitive provider evidence.
-    fn submit_with_headers(
+    fn submit(
         &self,
         _: &MusicRequest,
         headers: &HeaderMap,
     ) -> impl Future<Output = Result<Submission<AudioResponse>, ModelError>> + Send {
-        self.0.submit_headers.fetch_add(1, Relaxed);
+        if headers.is_empty() {
+            self.0.submit.fetch_add(1, Relaxed);
+        } else {
+            self.0.submit_headers.fetch_add(1, Relaxed);
+        }
         async move {
-            let secret = headers["x-work"].to_str().unwrap();
-            Err(
-                ModelError::new(ErrorKind::AcceptanceUnknown, format!("lost {secret}"))
-                    .with_source(echoed_error(secret)),
-            )
+            if headers.is_empty() {
+                Ok(Submission::Queued(job(JobOperation::Music { count: None })))
+            } else {
+                {
+                    let secret = headers["x-work"].to_str().unwrap();
+                    Err(
+                        ModelError::new(ErrorKind::AcceptanceUnknown, format!("lost {secret}"))
+                            .with_source(echoed_error(secret)),
+                    )
+                }
+            }
         }
     }
 
-    async fn poll(&self, receipt: &JobReceipt) -> Result<JobStatus<AudioResponse>, ModelError> {
-        self.0.poll.fetch_add(1, Relaxed);
-        assert!(matches!(
-            receipt.operation,
-            JobOperation::Music { count: None }
-        ));
-        Ok(JobStatus::Running {
-            retry_after: Some("3".into()),
-        })
+    /// A successful status read can report a failed job with private evidence.
+    fn supports_poll_headers(&self) -> bool {
+        true
     }
 
-    /// A successful status read can report a failed job with private evidence.
-    async fn poll_with_headers(
+    async fn poll(
         &self,
         receipt: &JobReceipt,
         headers: &HeaderMap,
     ) -> Result<JobStatus<AudioResponse>, ModelError> {
-        self.0.poll_headers.fetch_add(1, Relaxed);
-        assert!(matches!(
-            receipt.operation,
-            JobOperation::Music { count: None }
-        ));
-        Ok(JobStatus::Failed(echoed_error(
-            headers["x-work"].to_str().unwrap(),
-        )))
+        if headers.is_empty() {
+            self.0.poll.fetch_add(1, Relaxed);
+            assert!(matches!(
+                receipt.operation(),
+                JobOperation::Music { count: None }
+            ));
+            Ok(JobStatus::Running {
+                retry_after: Some("3".into()),
+            })
+        } else {
+            self.0.poll_headers.fetch_add(1, Relaxed);
+            assert!(matches!(
+                receipt.operation(),
+                JobOperation::Music { count: None }
+            ));
+            Ok(JobStatus::Failed(echoed_error(
+                headers["x-work"].to_str().unwrap(),
+            )))
+        }
     }
 }
 
-/// Invalid callbacks and conflicting legacy controls precede the model's own validation.
+/// Invalid callbacks and malformed portable controls fail before model validation.
 #[tokio::test]
 async fn sound_preflight_stops_before_backend_validation() {
     let calls = Arc::new(Calls::default());
     let client = SoundClient::from_backend(Studio(calls.clone()));
-    let request = SoundRequest::new("rain".into())
+    let request = SoundRequest::new("rain")
         .with_looped(false)
-        .with_settings(SoundSettings::default().with_looped(false));
+        .with_duration_seconds(0.0);
     let error = client
         .with_provider_header("X-Work", "sound")
         .unwrap()
@@ -151,8 +171,8 @@ async fn sound_preflight_stops_before_backend_validation() {
         .await
         .unwrap_err();
     assert_eq!(error.kind(), ErrorKind::Validation);
-    assert!(error.message().contains("legacy looped"));
-    let invalid = request.with_webhook_url("http://invalid.example".into());
+    assert!(error.message().contains("duration must be positive"));
+    let invalid = request.with_webhook_url("http://invalid.example");
     let error = client.submit(&invalid).await.unwrap_err();
     assert!(error.message().contains("webhook_url"));
     assert_eq!(calls.webhook.load(Relaxed), 1);
@@ -167,21 +187,23 @@ async fn sound_preserves_direct_and_queued_delivery() {
     let calls = Arc::new(Calls::default());
     let client = SoundClient::from_backend(Studio(calls.clone()));
     let request =
-        SoundRequest::new("rain".into()).with_settings(SoundSettings::default().with_looped(false));
-    let Submission::Complete(response) = SoundBackend::submit(&client, &request).await.unwrap()
+        SoundRequest::new("rain").with_settings(SoundSettings::default().with_looped(false));
+    let Submission::Complete(response) =
+        SoundBackend::submit(&client, &request, &::http::HeaderMap::new())
+            .await
+            .unwrap()
     else {
         panic!("expected direct sound");
     };
     assert!(
         matches!(response.single_audio().unwrap(), AudioData::Url { url } if url == "https://example.test/sound")
     );
-    let request = request.with_webhook_url("https://example.test/done".into());
+    let request = request.with_webhook_url("https://example.test/done");
     let mut headers = HeaderMap::new();
     headers.insert("x-work", "sound".parse().unwrap());
-    let Submission::Queued(receipt) =
-        SoundBackend::submit_with_headers(&client, &request, &headers)
-            .await
-            .unwrap()
+    let Submission::Queued(receipt) = SoundBackend::submit(&client, &request, &headers)
+        .await
+        .unwrap()
     else {
         panic!("expected queued sound");
     };
@@ -196,17 +218,17 @@ async fn sound_preserves_direct_and_queued_delivery() {
     assert_eq!(calls.poll.load(Relaxed), 1);
 }
 
-/// Music checks duration before duplicate fields and never retries an ambiguous submission.
+/// Music rejects an invalid track count or duration and never retries an ambiguous submission.
 #[tokio::test]
 async fn music_preflight_and_lost_acknowledgement_never_replay() {
     let calls = Arc::new(Calls::default());
     let client = MusicClient::from_backend(Studio(calls.clone()));
     let settings = MusicSettings::default().with_instrumental(false);
-    let request = MusicRequest::new("fixture".into())
+    let request = MusicRequest::new("fixture")
         .with_settings(settings)
-        .with_instrumental(false);
+        .with_count(0);
     let error = client.submit(&request).await.unwrap_err();
-    assert!(error.message().contains("conflicts with legacy"));
+    assert!(error.message().contains("count"));
     let invalid = request.with_settings(settings.with_duration(MusicDuration::TargetSeconds(0.0)));
     let call = || client.with_provider_header("X-Work", "private").unwrap();
     let error = call().submit(&invalid).await.unwrap_err();
@@ -216,8 +238,7 @@ async fn music_preflight_and_lost_acknowledgement_never_replay() {
         "music duration must be positive and finite"
     );
     assert_eq!(calls.validate.load(Relaxed), 0);
-    let valid =
-        MusicRequest::new("fixture".into()).with_webhook_url("https://example.test/done".into());
+    let valid = MusicRequest::new("fixture").with_webhook_url("https://example.test/done");
     let error = call().submit(&valid).await.unwrap_err();
     assert_eq!(error.kind(), ErrorKind::AcceptanceUnknown);
     assert_eq!(error.message(), "lost [REDACTED]");
@@ -235,11 +256,13 @@ async fn music_preflight_and_lost_acknowledgement_never_replay() {
 async fn music_restores_a_receipt_and_redacts_confirmed_failure() {
     let calls = Arc::new(Calls::default());
     let client = MusicClient::from_backend(Studio(calls.clone()));
-    let Submission::Queued(receipt) =
-        MusicBackend::submit(&client, &MusicRequest::new("fixture".into()))
-            .await
-            .unwrap()
-    else {
+    let Submission::Queued(receipt) = MusicBackend::submit(
+        &client,
+        &MusicRequest::new("fixture"),
+        &::http::HeaderMap::new(),
+    )
+    .await
+    .unwrap() else {
         panic!("expected queued music")
     };
     let saved = serde_json::to_vec(&receipt).unwrap();
@@ -251,7 +274,7 @@ async fn music_restores_a_receipt_and_redacts_confirmed_failure() {
     );
     let mut headers = HeaderMap::new();
     headers.insert("x-work", "read-secret".parse().unwrap());
-    let JobStatus::Failed(error) = MusicBackend::poll_with_headers(&client, &restored, &headers)
+    let JobStatus::Failed(error) = MusicBackend::poll(&client, &restored, &headers)
         .await
         .unwrap()
     else {
@@ -286,34 +309,44 @@ impl VoiceCloneBackend for Studio {
         true
     }
 
-    fn submit(
-        &self,
-        _: &VoiceCloneRequest,
-    ) -> impl Future<Output = Result<Submission<Voice>, ModelError>> + Send {
-        self.0.submit.fetch_add(1, Relaxed);
-        async { Ok(Submission::Complete(Voice::id("studio", "direct"))) }
+    /// Carry only the reference words into the receipt for a queued clone.
+    fn supports_submit_headers(&self) -> bool {
+        true
     }
 
-    /// Carry only the reference words into the receipt for a queued clone.
-    fn submit_with_headers(
+    fn submit(
         &self,
         request: &VoiceCloneRequest,
         headers: &HeaderMap,
     ) -> impl Future<Output = Result<Submission<Voice>, ModelError>> + Send {
-        self.0.submit_headers.fetch_add(1, Relaxed);
+        if headers.is_empty() {
+            self.0.submit.fetch_add(1, Relaxed);
+        } else {
+            self.0.submit_headers.fetch_add(1, Relaxed);
+        }
         async move {
-            assert!(headers["x-work"].is_sensitive());
-            Ok(Submission::Queued(job(JobOperation::VoiceClone {
-                transcript: request.samples[0].transcript.clone(),
-                voice_id: None,
-            })))
+            if headers.is_empty() {
+                Ok(Submission::Complete(Voice::id("studio", "direct")))
+            } else {
+                {
+                    assert!(headers["x-work"].is_sensitive());
+                    Ok(Submission::Queued(job(JobOperation::VoiceClone {
+                        transcript: request.samples[0].transcript.clone(),
+                        voice_id: None,
+                    })))
+                }
+            }
         }
     }
 
-    async fn poll(&self, receipt: &JobReceipt) -> Result<JobStatus<Voice>, ModelError> {
+    async fn poll(
+        &self,
+        receipt: &JobReceipt,
+        _headers: &::http::HeaderMap,
+    ) -> Result<JobStatus<Voice>, ModelError> {
         self.0.poll.fetch_add(1, Relaxed);
         assert!(
-            matches!(&receipt.operation, JobOperation::VoiceClone { transcript: Some(words), .. } if words == "reference words")
+            matches!(&receipt.operation(), JobOperation::VoiceClone { transcript: Some(words), .. } if words == "reference words")
         );
         Ok(JobStatus::Succeeded(Voice::id("studio", "queued")))
     }
@@ -330,7 +363,7 @@ async fn cloning_preserves_callback_precedence_and_processing_opt_in() {
         let error = client.submit(&request).await.unwrap_err();
         assert_eq!(error.kind(), ErrorKind::UnsupportedCapability);
         assert!(error.message().contains("noise reduction"));
-        let invalid = request.with_webhook_url("http://invalid.example".into());
+        let invalid = request.with_webhook_url("http://invalid.example");
         let error = client
             .with_provider_header("X-Work", "secret")
             .unwrap()
@@ -355,7 +388,7 @@ async fn cloning_reopens_scoped_voices_without_header_fallback() {
         panic!("expected an immediate identity");
     };
     assert_eq!(voice, Voice::id("studio", "direct"));
-    let queued = request.with_webhook_url("https://example.test/done".into());
+    let queued = request.with_webhook_url("https://example.test/done");
     let Submission::Queued(receipt) = client
         .with_provider_header("X-Work", "submit-secret")
         .unwrap()
@@ -378,7 +411,10 @@ async fn cloning_reopens_scoped_voices_without_header_fallback() {
         .unwrap_err();
     assert_eq!(error.kind(), ErrorKind::UnsupportedCapability);
     assert_eq!(calls.poll.load(Relaxed), 0);
-    let JobStatus::Succeeded(voice) = VoiceCloneBackend::poll(&client, &restored).await.unwrap()
+    let JobStatus::Succeeded(voice) =
+        VoiceCloneBackend::poll(&client, &restored, &::http::HeaderMap::new())
+            .await
+            .unwrap()
     else {
         panic!("expected a completed identity");
     };

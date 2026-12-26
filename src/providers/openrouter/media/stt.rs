@@ -1,7 +1,8 @@
 //! Direct OpenRouter audio transcription, sharing the buffered media transport.
 use super::OpenRouterMediaClient;
-use crate::audio::stt::{
-    SttBackend, SttClient, SttOptions, SttRequest, SttResponse, SttTranslator,
+use crate::audio::transcription::{
+    TranscriptionBackend, TranscriptionClient, TranscriptionOptions, TranscriptionRequest,
+    TranscriptionResponse, TranscriptionTranslator,
 };
 use crate::core::error::http;
 use crate::registry::{InputFields, Translator};
@@ -12,22 +13,25 @@ use std::sync::Arc;
 
 const STT: &str = "speech transcription";
 
-pub(crate) fn new_stt_client(url: &ModelUrl, options: SttOptions) -> Result<SttClient, ModelError> {
+pub(crate) fn new_stt_client(
+    url: &ModelUrl,
+    options: TranscriptionOptions,
+) -> Result<TranscriptionClient, ModelError> {
     OpenRouterMediaClient::new(
         url,
         "audio/transcriptions",
         options.provider_config,
         options
             .translator
-            .unwrap_or_else(|| Arc::new(SttTranslator::openrouter())),
+            .unwrap_or_else(|| Arc::new(TranscriptionTranslator::openrouter())),
     )
-    .map(SttClient::from_backend)
+    .map(TranscriptionClient::from_backend)
 }
 
-impl SttTranslator {
+impl TranscriptionTranslator {
     /// Maps inline audio to OpenRouter's normalized base64 transcription input.
     /// Only documented audio encodings and two-letter language hints are accepted.
-    pub fn openrouter() -> impl Translator<SttRequest> {
+    pub fn openrouter() -> impl Translator<TranscriptionRequest> {
         translate
     }
 }
@@ -52,7 +56,11 @@ fn format(mime: &str) -> Result<&'static str, ModelError> {
     }
 }
 
-fn translate(_: &str, request: &SttRequest, fields: &mut InputFields) -> Result<(), ModelError> {
+fn translate(
+    _: &str,
+    request: &TranscriptionRequest,
+    fields: &mut InputFields,
+) -> Result<(), ModelError> {
     let (mime, data) = request.audio().inline_base64(fields.validation_only())?;
     fields.insert(
         "input_audio",
@@ -69,10 +77,10 @@ fn translate(_: &str, request: &SttRequest, fields: &mut InputFields) -> Result<
     Ok(())
 }
 
-impl OpenRouterMediaClient<dyn Translator<SttRequest>> {
+impl OpenRouterMediaClient<dyn Translator<TranscriptionRequest>> {
     fn stt_payload(
         &self,
-        request: &SttRequest,
+        request: &TranscriptionRequest,
         validation_only: bool,
     ) -> Result<Value, ModelError> {
         let payload = self.translated(
@@ -138,20 +146,20 @@ impl OpenRouterMediaClient<dyn Translator<SttRequest>> {
     }
 }
 
-impl SttBackend for OpenRouterMediaClient<dyn Translator<SttRequest>> {
-    fn validate(&self, request: &SttRequest) -> Result<(), ModelError> {
+impl TranscriptionBackend for OpenRouterMediaClient<dyn Translator<TranscriptionRequest>> {
+    fn validate(&self, request: &TranscriptionRequest) -> Result<(), ModelError> {
         self.stt_payload(request, true).map(drop)
     }
 
-    async fn submit(&self, request: &SttRequest) -> Result<Submission<SttResponse>, ModelError> {
-        self.submit_with_headers(request, &HeaderMap::new()).await
+    fn supports_submit_headers(&self) -> bool {
+        true
     }
 
-    async fn submit_with_headers(
+    async fn submit(
         &self,
-        request: &SttRequest,
+        request: &TranscriptionRequest,
         headers: &HeaderMap,
-    ) -> Result<Submission<SttResponse>, ModelError> {
+    ) -> Result<Submission<TranscriptionResponse>, ModelError> {
         let payload = self.stt_payload(request, false)?;
         let secrets = [&self.api_key[..]];
         let reply = http::send(
@@ -181,7 +189,7 @@ impl SttBackend for OpenRouterMediaClient<dyn Translator<SttRequest>> {
                 )
             })?;
             let usage = tokens(&raw)?;
-            let mut result = SttResponse::new(text.into())
+            let mut result = TranscriptionResponse::new(text)
                 .with_provider(Provider::OpenRouter)
                 .with_provider_model(&self.model)
                 .with_raw_metadata(raw);

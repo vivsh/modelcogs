@@ -48,7 +48,7 @@ async fn messages_stream_preserves_tools_and_usage() {
         crate::providers::tests::http::serve_content(200, "text/event-stream", body);
     let client = client(base, LlmOptions::default());
     let mut stream = client
-        .execute_stream(&[Message::user("hello")])
+        .stream(&[Message::user("hello")], &::http::HeaderMap::new())
         .await
         .unwrap();
     assert!(
@@ -94,7 +94,7 @@ async fn max_tokens_precedes_partial_argument_parsing() {
         crate::providers::tests::http::serve_content(200, "text/event-stream", body);
     let client = client(base, LlmOptions::default());
     let mut stream = client
-        .execute_stream(&[Message::user("hello")])
+        .stream(&[Message::user("hello")], &::http::HeaderMap::new())
         .await
         .unwrap();
     for _ in 0..3 {
@@ -158,7 +158,7 @@ async fn rejects_reserved_stream_controls_before_io() {
         let options = LlmOptions::default().with_provider_config(json!({key:false}));
         let client = client("http://127.0.0.1:1".into(), options);
         let error = client
-            .execute_stream(&[Message::user("hello")])
+            .stream(&[Message::user("hello")], &::http::HeaderMap::new())
             .await
             .err()
             .unwrap();

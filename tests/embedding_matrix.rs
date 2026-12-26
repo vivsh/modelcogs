@@ -1,6 +1,8 @@
 //! Offline positive and explicit-rejection coverage for remote batch controls.
 use modelcogs::ErrorKind;
-use modelcogs::embeddings::{EmbedRequest, EmbedTaskType, EmbeddingOptions, FastEmbedOptions};
+use modelcogs::embeddings::{
+    EmbeddingOptions, EmbeddingRequest, EmbeddingTaskType, FastEmbedOptions,
+};
 use serde_json::{Value, json};
 #[path = "media_provider_registry/http.rs"]
 mod http;
@@ -9,14 +11,14 @@ mod http;
 #[tokio::test]
 async fn gemini_batch_controls() {
     for task in [
-        EmbedTaskType::RetrievalDocument,
-        EmbedTaskType::RetrievalQuery,
-        EmbedTaskType::SemanticSimilarity,
-        EmbedTaskType::Classification,
-        EmbedTaskType::Clustering,
-        EmbedTaskType::QuestionAnswering,
-        EmbedTaskType::FactVerification,
-        EmbedTaskType::CodeRetrievalQuery,
+        EmbeddingTaskType::RetrievalDocument,
+        EmbeddingTaskType::RetrievalQuery,
+        EmbeddingTaskType::SemanticSimilarity,
+        EmbeddingTaskType::Classification,
+        EmbeddingTaskType::Clustering,
+        EmbeddingTaskType::QuestionAnswering,
+        EmbeddingTaskType::FactVerification,
+        EmbeddingTaskType::CodeRetrievalQuery,
     ] {
         let (base, wire) = http::serve(
             200,
@@ -26,11 +28,11 @@ async fn gemini_batch_controls() {
             .create(&format!("gemini:///embed?api_key_env=USER&base_url={base}"))
             .await
             .unwrap();
-        let mut request = EmbedRequest::batch(["one".into(), "two".into()]);
+        let mut request = EmbeddingRequest::batch(["one", "two"]);
         request.task_type = Some(task.clone());
         request.output_dimensionality = Some(2);
         request.truncate = Some(false);
-        if task == EmbedTaskType::RetrievalDocument {
+        if task == EmbeddingTaskType::RetrievalDocument {
             request.title = Some("title".into());
         }
         let response = client.embed(&request).await.unwrap();
@@ -61,8 +63,8 @@ async fn gemini_batch_controls() {
 async fn ollama_batch_controls() {
     for task in [
         None,
-        Some(EmbedTaskType::RetrievalQuery),
-        Some(EmbedTaskType::RetrievalDocument),
+        Some(EmbeddingTaskType::RetrievalQuery),
+        Some(EmbeddingTaskType::RetrievalDocument),
     ] {
         let (base, wire) =
             http::serve(200, r#"{"embeddings":[[1,2],[3,4]],"prompt_eval_count":4}"#);
@@ -71,12 +73,12 @@ async fn ollama_batch_controls() {
             .create(&format!("ollama:///qwen3-embedding:0.6b?base_url={base}"))
             .await
             .unwrap();
-        let mut request = EmbedRequest::batch(["one".into(), "two".into()]);
+        let mut request = EmbeddingRequest::batch(["one", "two"]);
         request.task_type = task.clone();
         request.output_dimensionality = Some(2);
         request.truncate = Some(true);
         request.provider_config = Some(json!({"keep_alive":"2m","options":{"num_ctx":256}}));
-        if task == Some(EmbedTaskType::RetrievalQuery) {
+        if task == Some(EmbeddingTaskType::RetrievalQuery) {
             request.instructions = Some("Find documents".into());
         }
         let response = client.embed(&request).await.unwrap();
@@ -88,7 +90,7 @@ async fn ollama_batch_controls() {
         assert_eq!(body["truncate"], true);
         assert_eq!(body["keep_alive"], "2m");
         assert_eq!(body["options"], json!({"num_ctx":256}));
-        let expected = if task == Some(EmbedTaskType::RetrievalQuery) {
+        let expected = if task == Some(EmbeddingTaskType::RetrievalQuery) {
             "Instruct: Find documents\nQuery: one"
         } else {
             "one"
@@ -108,26 +110,27 @@ async fn explicit_controls_are_never_silently_ignored() {
             .await
             .unwrap();
         let mut cases = vec![
-            EmbedRequest::batch([]),
-            EmbedRequest::new(""),
-            EmbedRequest::new("a").with_output_dimensionality(0),
-            EmbedRequest::new("a").with_instructions(" ".into()),
-            EmbedRequest::new("a").with_title("title".into()),
-            EmbedRequest::new("a").with_provider_config(json!({"dimensions":2})),
+            EmbeddingRequest::batch(std::iter::empty::<String>()),
+            EmbeddingRequest::new(""),
+            EmbeddingRequest::new("a").with_output_dimensionality(0),
+            EmbeddingRequest::new("a").with_instructions(" "),
+            EmbeddingRequest::new("a").with_title("title"),
+            EmbeddingRequest::new("a").with_provider_config(json!({"dimensions":2})),
         ];
         if scheme != "gemini" {
-            cases.push(EmbedRequest::new("a").with_task_type(EmbedTaskType::Classification));
+            cases
+                .push(EmbeddingRequest::new("a").with_task_type(EmbeddingTaskType::Classification));
         }
         if scheme == "openai" {
             for truncate in [true, false] {
-                cases.push(EmbedRequest::new("a").with_truncate(truncate));
+                cases.push(EmbeddingRequest::new("a").with_truncate(truncate));
             }
         }
         if scheme == "gemini" {
             cases.push(
-                EmbedRequest::new("a")
-                    .with_task_type(EmbedTaskType::RetrievalQuery)
-                    .with_instructions("find".into()),
+                EmbeddingRequest::new("a")
+                    .with_task_type(EmbeddingTaskType::RetrievalQuery)
+                    .with_instructions("find"),
             );
         }
         for request in cases {
@@ -167,7 +170,7 @@ async fn invalid_remote_batches_keep_raw_evidence() {
             .await
             .unwrap();
         let error = client
-            .embed(&EmbedRequest::batch(["one".into(), "two".into()]))
+            .embed(&EmbeddingRequest::batch(["one", "two"]))
             .await
             .unwrap_err();
         assert_eq!(error.kind(), ErrorKind::InvalidResponse);

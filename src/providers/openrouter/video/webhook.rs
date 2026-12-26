@@ -1,7 +1,7 @@
 //! Authentication and decoding of OpenRouter video terminal notifications.
 
 use super::{OpenRouterVideoBackend, response};
-use crate::video::{VideoEvent, VideoJobStatus};
+use crate::video::{VideoEvent, VideoEventStatus};
 use crate::{ErrorBody, ErrorKind, ModelError, Provider};
 use hmac::{Hmac, Mac};
 use http::HeaderMap;
@@ -199,10 +199,10 @@ fn decode(
             .push(id);
         let mut response = response::completed(&endpoint, data, raw, secrets)?;
         response.provider_cost = super::super::usage::webhook_cost(body)?;
-        VideoJobStatus::Succeeded { response }
+        VideoEventStatus::Succeeded { response }
     } else {
         let failure = response::failure(OPERATION, state, data, raw, secrets);
-        VideoJobStatus::Failed {
+        VideoEventStatus::Failed {
             message: failure.message().into(),
             raw_metadata: response::metadata(raw, secrets),
         }

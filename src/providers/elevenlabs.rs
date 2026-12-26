@@ -1,10 +1,10 @@
 //! Native ElevenLabs voice operations; no local persistence or remote-resource cleanup.
 use crate::audio::generation::AudioData;
-use crate::audio::tts::{SpeechInput, TtsBackend};
+use crate::audio::speech::{SpeechBackend, SpeechInput};
 use crate::audio::voice_clone::VoiceCloneBackend;
 use crate::audio::voice_design::VoiceDesignBackend;
 use crate::audio::{
-    tts::{TtsClient, TtsOptions, TtsRequest, TtsResponse},
+    speech::{SpeechClient, SpeechOptions, SpeechRequest, SpeechResponse},
     voice::{Voice, VoiceData, invalid, validate_config, validate_samples},
     voice_clone::{VoiceCloneClient, VoiceCloneOptions, VoiceCloneRequest},
     voice_design::{
@@ -77,9 +77,9 @@ pub(crate) fn new_clone(
 }
 
 /// Constructs a verified native speech model adapter.
-pub(crate) fn new_tts(url: &ModelUrl, options: TtsOptions) -> Result<TtsClient, ModelError> {
+pub(crate) fn new_tts(url: &ModelUrl, options: SpeechOptions) -> Result<SpeechClient, ModelError> {
     speech_mapping(url)?;
-    Ok(TtsClient::from_backend(build(
+    Ok(SpeechClient::from_backend(build(
         url,
         options.provider_config,
     )?))
@@ -181,13 +181,11 @@ impl VoiceCloneBackend for ElevenLabsClient {
         Ok(())
     }
 
-    async fn submit(
-        &self,
-        request: &VoiceCloneRequest,
-    ) -> Result<crate::Submission<Voice>, ModelError> {
-        VoiceCloneBackend::submit_with_headers(self, request, &::http::HeaderMap::new()).await
+    fn supports_submit_headers(&self) -> bool {
+        true
     }
-    async fn submit_with_headers(
+
+    async fn submit(
         &self,
         request: &VoiceCloneRequest,
         headers: &::http::HeaderMap,
@@ -248,13 +246,11 @@ impl VoiceDesignBackend for ElevenLabsClient {
         self.design_mapping()?.validate_request(request)
     }
 
-    async fn submit(
-        &self,
-        request: &VoiceDesignRequest,
-    ) -> Result<crate::Submission<VoiceDesignResponse>, ModelError> {
-        VoiceDesignBackend::submit_with_headers(self, request, &::http::HeaderMap::new()).await
+    fn supports_submit_headers(&self) -> bool {
+        true
     }
-    async fn submit_with_headers(
+
+    async fn submit(
         &self,
         request: &VoiceDesignRequest,
         headers: &::http::HeaderMap,
@@ -264,22 +260,11 @@ impl VoiceDesignBackend for ElevenLabsClient {
             .map(crate::Submission::Complete)
     }
 
-    async fn register_voice(
-        &self,
-        preview: &VoicePreview,
-        name: &str,
-        config: Option<&Value>,
-    ) -> Result<Voice, ModelError> {
-        VoiceDesignBackend::register_voice_with_headers(
-            self,
-            preview,
-            name,
-            config,
-            &::http::HeaderMap::new(),
-        )
-        .await
+    fn supports_register_voice_headers(&self) -> bool {
+        true
     }
-    async fn register_voice_with_headers(
+
+    async fn register_voice(
         &self,
         preview: &VoicePreview,
         name: &str,
@@ -294,7 +279,7 @@ impl ElevenLabsClient {
     /// Resolves the stored voice ID and verified output preset without making a request.
     fn speech_target<'a>(
         &'a self,
-        request: &'a TtsRequest,
+        request: &'a SpeechRequest,
     ) -> Result<(&'a str, &'a str), ModelError> {
         let voice = request
             .voice
@@ -333,8 +318,8 @@ impl ElevenLabsClient {
         Ok((id, format))
     }
 }
-impl TtsBackend for ElevenLabsClient {
-    fn validate(&self, request: &TtsRequest) -> Result<(), ModelError> {
+impl SpeechBackend for ElevenLabsClient {
+    fn validate(&self, request: &SpeechRequest) -> Result<(), ModelError> {
         self.speech_target(request)?;
         if speech_mapping(&self.url)?.conversion {
             conversion_config(self, request).map(drop)
@@ -342,17 +327,16 @@ impl TtsBackend for ElevenLabsClient {
             speech_payload(self, request).map(drop)
         }
     }
+
+    fn supports_submit_headers(&self) -> bool {
+        true
+    }
+
     async fn submit(
         &self,
-        request: &TtsRequest,
-    ) -> Result<crate::Submission<TtsResponse>, ModelError> {
-        TtsBackend::submit_with_headers(self, request, &::http::HeaderMap::new()).await
-    }
-    async fn submit_with_headers(
-        &self,
-        request: &TtsRequest,
+        request: &SpeechRequest,
         headers: &::http::HeaderMap,
-    ) -> Result<crate::Submission<TtsResponse>, ModelError> {
+    ) -> Result<crate::Submission<SpeechResponse>, ModelError> {
         let (id, format) = self.speech_target(request)?;
         let (builder, operation) = if speech_mapping(&self.url)?.conversion {
             let form = conversion_form(self, request)?;
@@ -387,7 +371,7 @@ async fn read_audio(
     client: &ElevenLabsClient,
     response: reqwest::Response,
     operation: &'static str,
-) -> Result<TtsResponse, ModelError> {
+) -> Result<SpeechResponse, ModelError> {
     let request_id = http::request_id(&response, &[client.api_key()]);
     let mime_type = response
         .headers()
@@ -415,7 +399,7 @@ async fn read_audio(
         },
     )
     .await?;
-    let mut result = TtsResponse::new(mime_type, data).with_provider(Provider::ElevenLabs);
+    let mut result = SpeechResponse::new(mime_type, data).with_provider(Provider::ElevenLabs);
     result.provider_request_id = request_id;
     Ok(result)
 }
@@ -423,7 +407,7 @@ async fn read_audio(
 /// Applies supported typed synthesis controls; unsupported controls never disappear silently.
 fn speech_payload(
     client: &ElevenLabsClient,
-    request: &TtsRequest,
+    request: &SpeechRequest,
 ) -> Result<Map<String, Value>, ModelError> {
     if request.text_input()?.trim().is_empty() {
         return Err(invalid("speech input must not be blank"));
@@ -458,7 +442,7 @@ fn speech_payload(
 /// Validate conversion-only media and native multipart fields without constructing the form.
 fn conversion_config(
     client: &ElevenLabsClient,
-    request: &TtsRequest,
+    request: &SpeechRequest,
 ) -> Result<Map<String, Value>, ModelError> {
     let SpeechInput::SpeechToSpeech {
         audio: audio @ (AudioData::Base64 { .. } | AudioData::Bytes { .. }),
@@ -497,7 +481,7 @@ fn conversion_config(
 }
 
 /// Encode the checked source recording and operation-local native controls as multipart.
-fn conversion_form(client: &ElevenLabsClient, request: &TtsRequest) -> Result<Form, ModelError> {
+fn conversion_form(client: &ElevenLabsClient, request: &SpeechRequest) -> Result<Form, ModelError> {
     let config = conversion_config(client, request)?;
     let SpeechInput::SpeechToSpeech { audio } = request.input() else {
         return Err(unsupported(

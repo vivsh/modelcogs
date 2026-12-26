@@ -1,14 +1,16 @@
 //! Model-specific Fal speech synthesis and transcription mappings.
-use crate::audio::stt::SttBackend;
-use crate::audio::tts::TtsBackend;
+use crate::audio::speech::SpeechBackend;
+use crate::audio::transcription::TranscriptionBackend;
 
 #[cfg(test)]
 use serde_json::Map;
 use serde_json::Value;
 
 use super::{FalClient, queue};
-use crate::audio::stt::{SttClient, SttOptions, SttRequest, SttResponse};
-use crate::audio::tts::{TtsClient, TtsOptions, TtsRequest, TtsResponse};
+use crate::audio::speech::{SpeechClient, SpeechOptions, SpeechRequest, SpeechResponse};
+use crate::audio::transcription::{
+    TranscriptionClient, TranscriptionOptions, TranscriptionRequest, TranscriptionResponse,
+};
 use crate::core::error::http;
 use crate::core::{ErrorKind, ModelError, ModelUrl, Provider};
 use crate::registry::{InputFields, Translator};
@@ -30,14 +32,17 @@ const WIZPER: &str = "fal-stt/wizper";
 const SCRIBE: &str = "fal-stt/scribe";
 
 /// Constructs a speech client with immutable options and credential-safe redirect behavior.
-pub(crate) fn new_tts_client(url: &ModelUrl, options: TtsOptions) -> Result<TtsClient, ModelError> {
+pub(crate) fn new_tts_client(
+    url: &ModelUrl,
+    options: SpeechOptions,
+) -> Result<SpeechClient, ModelError> {
     match options.translator {
         Some(mapper) => bind_tts::<true>(url, options.provider_config, mapper),
         None => bind_tts::<false>(url, options.provider_config, tts_mapper(url)?),
     }
 }
 
-fn tts_mapper(url: &ModelUrl) -> Result<std::sync::Arc<dyn Translator<TtsRequest>>, ModelError> {
+fn tts_mapper(url: &ModelUrl) -> Result<std::sync::Arc<dyn Translator<SpeechRequest>>, ModelError> {
     let binding = url
         .protocol_binding
         .clone()
@@ -50,7 +55,7 @@ fn tts_mapper(url: &ModelUrl) -> Result<std::sync::Arc<dyn Translator<TtsRequest
         })
         .ok_or_else(|| ModelError::unsupported(Provider::Fal, "speech profile"))?;
     Ok(std::sync::Arc::new(
-        move |_: &str, request: &TtsRequest, fields: &mut InputFields| {
+        move |_: &str, request: &SpeechRequest, fields: &mut InputFields| {
             let mapping = binding
                 .parameters
                 .speech
@@ -64,15 +69,18 @@ fn tts_mapper(url: &ModelUrl) -> Result<std::sync::Arc<dyn Translator<TtsRequest
 fn bind_tts<const CUSTOM: bool>(
     url: &ModelUrl,
     defaults: Option<Value>,
-    mapper: std::sync::Arc<dyn Translator<TtsRequest>>,
-) -> Result<TtsClient, ModelError> {
+    mapper: std::sync::Arc<dyn Translator<SpeechRequest>>,
+) -> Result<SpeechClient, ModelError> {
     let mut client = audio_client::<_, CUSTOM>(url, defaults)?;
     client.translator = Some(mapper);
-    Ok(TtsClient::from_backend(client))
+    Ok(SpeechClient::from_backend(client))
 }
 
 /// Constructs a transcription client for an explicitly supported Fal endpoint.
-pub(crate) fn new_stt_client(url: &ModelUrl, options: SttOptions) -> Result<SttClient, ModelError> {
+pub(crate) fn new_stt_client(
+    url: &ModelUrl,
+    options: TranscriptionOptions,
+) -> Result<TranscriptionClient, ModelError> {
     let defaults = options.provider_config;
     match options.translator {
         Some(selected) => bind_stt::<true>(url, defaults, selected),
@@ -83,11 +91,11 @@ pub(crate) fn new_stt_client(url: &ModelUrl, options: SttOptions) -> Result<SttC
 fn bind_stt<const CUSTOM: bool>(
     url: &ModelUrl,
     defaults: Option<Value>,
-    mapper: std::sync::Arc<dyn Translator<SttRequest>>,
-) -> Result<SttClient, ModelError> {
+    mapper: std::sync::Arc<dyn Translator<TranscriptionRequest>>,
+) -> Result<TranscriptionClient, ModelError> {
     let mut client = audio_client::<_, CUSTOM>(url, defaults)?;
     client.translator = Some(mapper);
-    Ok(SttClient::from_backend(client))
+    Ok(TranscriptionClient::from_backend(client))
 }
 
 /// Reuses the Fal client without changing redirect behavior for existing image/video clients.
@@ -122,9 +130,9 @@ pub(super) fn audio_client<R: ?Sized, const CUSTOM: bool>(
     Ok(client)
 }
 
-impl<const CUSTOM: bool> TtsBackend for FalClient<dyn Translator<TtsRequest>, CUSTOM> {
+impl<const CUSTOM: bool> SpeechBackend for FalClient<dyn Translator<SpeechRequest>, CUSTOM> {
     /// Checks application voice scope or nested defaults before a request can shadow a sibling.
-    fn validate(&self, request: &TtsRequest) -> Result<(), ModelError> {
+    fn validate(&self, request: &SpeechRequest) -> Result<(), ModelError> {
         if CUSTOM {
             crate::providers::speech::validate_translated_input(
                 Provider::Fal,
@@ -158,15 +166,16 @@ impl<const CUSTOM: bool> TtsBackend for FalClient<dyn Translator<TtsRequest>, CU
         true
     }
 
-    async fn submit(&self, request: &TtsRequest) -> Result<Submission<TtsResponse>, ModelError> {
-        TtsBackend::submit_with_headers(self, request, &::http::HeaderMap::new()).await
-    }
     /// Queues a single speech request after encoding any reference or embedding.
-    async fn submit_with_headers(
+    fn supports_submit_headers(&self) -> bool {
+        true
+    }
+
+    async fn submit(
         &self,
-        request: &TtsRequest,
+        request: &SpeechRequest,
         headers: &::http::HeaderMap,
-    ) -> Result<Submission<TtsResponse>, ModelError> {
+    ) -> Result<Submission<SpeechResponse>, ModelError> {
         let payload = self.translate(
             request,
             request.provider_config(),
@@ -183,15 +192,17 @@ impl<const CUSTOM: bool> TtsBackend for FalClient<dyn Translator<TtsRequest>, CU
         .await
         .map(Submission::Queued)
     }
-    async fn poll(&self, job: &JobReceipt) -> Result<JobStatus<TtsResponse>, ModelError> {
-        TtsBackend::poll_with_headers(self, job, &::http::HeaderMap::new()).await
-    }
+
     /// Validates the bound output family and downloads completed speech once.
-    async fn poll_with_headers(
+    fn supports_poll_headers(&self) -> bool {
+        true
+    }
+
+    async fn poll(
         &self,
         job: &JobReceipt,
         headers: &::http::HeaderMap,
-    ) -> Result<JobStatus<TtsResponse>, ModelError> {
+    ) -> Result<JobStatus<SpeechResponse>, ModelError> {
         let projection = self
             .translator
             .as_ref()
@@ -249,7 +260,7 @@ impl<const CUSTOM: bool> TtsBackend for FalClient<dyn Translator<TtsRequest>, CU
             } else {
                 download(self, &raw).await?
             };
-            Ok(TtsResponse::new(mime_type, data)
+            Ok(SpeechResponse::new(mime_type, data)
                 .with_provider(crate::Provider::Fal)
                 .with_provider_request_id(&job.id)
                 .with_raw_metadata(raw))
@@ -258,9 +269,11 @@ impl<const CUSTOM: bool> TtsBackend for FalClient<dyn Translator<TtsRequest>, CU
     }
 }
 
-impl<const CUSTOM: bool> SttBackend for FalClient<dyn Translator<SttRequest>, CUSTOM> {
+impl<const CUSTOM: bool> TranscriptionBackend
+    for FalClient<dyn Translator<TranscriptionRequest>, CUSTOM>
+{
     /// Checks the audio metadata even when the application controls the input mapping.
-    fn validate(&self, request: &SttRequest) -> Result<(), ModelError> {
+    fn validate(&self, request: &TranscriptionRequest) -> Result<(), ModelError> {
         if CUSTOM {
             crate::core::media::audio(request.audio(), true)?;
         }
@@ -277,15 +290,16 @@ impl<const CUSTOM: bool> SttBackend for FalClient<dyn Translator<SttRequest>, CU
         true
     }
 
-    async fn submit(&self, request: &SttRequest) -> Result<Submission<SttResponse>, ModelError> {
-        SttBackend::submit_with_headers(self, request, &::http::HeaderMap::new()).await
-    }
     /// Encodes the recording for a single queued transcription request.
-    async fn submit_with_headers(
+    fn supports_submit_headers(&self) -> bool {
+        true
+    }
+
+    async fn submit(
         &self,
-        request: &SttRequest,
+        request: &TranscriptionRequest,
         headers: &::http::HeaderMap,
-    ) -> Result<Submission<SttResponse>, ModelError> {
+    ) -> Result<Submission<TranscriptionResponse>, ModelError> {
         let payload = self.translate(
             request,
             request.provider_config.as_ref(),
@@ -302,15 +316,17 @@ impl<const CUSTOM: bool> SttBackend for FalClient<dyn Translator<SttRequest>, CU
         .await
         .map(Submission::Queued)
     }
-    async fn poll(&self, job: &JobReceipt) -> Result<JobStatus<SttResponse>, ModelError> {
-        SttBackend::poll_with_headers(self, job, &::http::HeaderMap::new()).await
-    }
+
     /// Decodes the transcript while preserving word timing and job identity.
-    async fn poll_with_headers(
+    fn supports_poll_headers(&self) -> bool {
+        true
+    }
+
+    async fn poll(
         &self,
         job: &JobReceipt,
         headers: &::http::HeaderMap,
-    ) -> Result<JobStatus<SttResponse>, ModelError> {
+    ) -> Result<JobStatus<TranscriptionResponse>, ModelError> {
         queue::poll(self, headers, job, &JobOperation::Transcription, |raw| {
             let projected = self
                 .translator
@@ -323,7 +339,7 @@ impl<const CUSTOM: bool> SttBackend for FalClient<dyn Translator<SttRequest>, CU
                 .or_else(|| raw["text"].as_str())
                 .ok_or_else(|| ModelError::invalid("missing text (transcript decoding)", &raw))?
                 .to_owned();
-            Ok(SttResponse::new(text)
+            Ok(TranscriptionResponse::new(text)
                 .with_provider(crate::Provider::Fal)
                 .with_provider_request_id(&job.id)
                 .with_raw_metadata(raw))
@@ -335,7 +351,7 @@ impl<const CUSTOM: bool> SttBackend for FalClient<dyn Translator<SttRequest>, CU
 /// Builds the declared native speech envelope, preserving legacy native precedence.
 fn tts(
     mapping: &crate::catalog::NativeSpeechMapping,
-    request: &TtsRequest,
+    request: &SpeechRequest,
     fields: &mut InputFields,
 ) -> Result<(), ModelError> {
     let wire = mapping
@@ -388,7 +404,7 @@ fn unsupported(capability: &str) -> ModelError {
 /// Encodes bytes in operation-local storage and retains native model configuration.
 fn stt(
     mapping: &crate::catalog::TranscriptionLanguage,
-    request: &SttRequest,
+    request: &TranscriptionRequest,
     fields: &mut InputFields,
 ) -> Result<(), ModelError> {
     let uri = match request.audio() {
@@ -624,14 +640,16 @@ fn audio_mime(value: &str) -> Option<String> {
 #[path = "audio/tests/mod.rs"]
 mod tests;
 
-fn stt_mapper(url: &ModelUrl) -> Result<std::sync::Arc<dyn Translator<SttRequest>>, ModelError> {
+fn stt_mapper(
+    url: &ModelUrl,
+) -> Result<std::sync::Arc<dyn Translator<TranscriptionRequest>>, ModelError> {
     let binding = url
         .protocol_binding
         .clone()
         .filter(|b| b.parameters.transcription.is_some())
         .ok_or_else(|| unsupported("speech-to-text"))?;
     Ok(std::sync::Arc::new(
-        move |_: &str, request: &SttRequest, fields: &mut InputFields| {
+        move |_: &str, request: &TranscriptionRequest, fields: &mut InputFields| {
             let mapping = binding
                 .parameters
                 .transcription

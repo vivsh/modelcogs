@@ -209,12 +209,6 @@ impl ExecuteLocal<DetectObjects<'_>> for OnnxObjects {
         request: DetectObjects<'_>,
     ) -> Result<Vec<ObjectDetection>, ModelError> {
         let min_score = request.min_score().unwrap_or(0.10);
-        if !(0.0..=1.0).contains(&min_score) {
-            return Err(invalid(
-                DETECT,
-                "minimum object confidence must be between zero and one",
-            ));
-        }
         let classes = class_filter(request.classes())?;
         let (width, height, alpha, bytes) = match request.input() {
             ObjectImage::Encoded(input) => {

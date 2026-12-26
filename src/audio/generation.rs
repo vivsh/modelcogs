@@ -7,7 +7,7 @@ use serde_json::Value;
 use std::borrow::Cow;
 
 /// Encoded audio or a location usable as input or caller-owned output.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum AudioData {
@@ -119,50 +119,8 @@ impl AudioData {
     }
 }
 
-/// Legacy inline recording fields shared by saved transcription requests and voice samples.
-pub(crate) mod source_wire {
-    use super::*;
-    use serde::{Deserializer, Serializer, ser::SerializeMap};
-
-    pub fn serialize<S: Serializer>(audio: &AudioData, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut map = serializer.serialize_map(None)?;
-        match audio {
-            AudioData::Bytes { mime_type, data } => {
-                map.serialize_entry("mime_type", mime_type)?;
-                map.serialize_entry("data", data)?;
-            }
-            _ => map.serialize_entry("audio", audio)?,
-        }
-        map.end()
-    }
-
-    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<AudioData, D::Error> {
-        #[derive(Deserialize)]
-        struct Wire {
-            audio: Option<AudioData>,
-            mime_type: Option<String>,
-            data: Option<Vec<u8>>,
-        }
-        match Wire::deserialize(deserializer)? {
-            Wire {
-                audio: Some(audio),
-                mime_type: None,
-                data: None,
-            } => Ok(audio),
-            Wire {
-                audio: None,
-                mime_type: Some(mime_type),
-                data: Some(data),
-            } => Ok(AudioData::Bytes { mime_type, data }),
-            _ => Err(serde::de::Error::custom(
-                "expected one audio source or the legacy mime_type and data",
-            )),
-        }
-    }
-}
-
 /// Primary input for sound or music generation.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum AudioInput {
@@ -207,10 +165,10 @@ impl AudioInput {
 }
 
 /// One or more generated audio results and optional private provider evidence.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct AudioResponse {
-    #[serde(flatten, with = "output_wire")]
+    #[serde(deserialize_with = "deserialize_audios")]
     audios: Vec<AudioData>,
     /// Native response, potentially private.
     pub raw_metadata: Option<Value>,
@@ -272,7 +230,8 @@ impl AudioResponse {
     }
     /// Checks a provider-reported output count.
     pub(crate) fn check_count(&self, count: Option<u32>) -> Result<(), ModelError> {
-        if count.is_some_and(|count| self.audios.len() != count as usize) {
+        if self.audios.is_empty() || count.is_some_and(|count| self.audios.len() != count as usize)
+        {
             return Err(ModelError::new(
                 ErrorKind::InvalidResponse,
                 "audio output count differs from the requested count",
@@ -280,48 +239,27 @@ impl AudioResponse {
         }
         Ok(())
     }
+    /// Checks the complete output using its declared representation.
+    pub(crate) fn check_output(
+        &self,
+        count: Option<u32>,
+        operation: &'static str,
+    ) -> Result<(), ModelError> {
+        self.check_count(count)
+            .and_then(|()| {
+                self.audios
+                    .iter()
+                    .try_for_each(|audio| crate::core::media::audio(audio, true).map(drop))
+            })
+            .map_err(|error| {
+                crate::core::media::output_error(error, self, self.raw_metadata.as_ref(), operation)
+            })
+    }
+
     /// Adds private native result metadata.
     pub fn with_raw_metadata(mut self, value: Value) -> Self {
         self.raw_metadata = Some(value);
         self
-    }
-}
-
-mod output_wire {
-    use super::*;
-    use serde::{Deserializer, Serializer, ser::SerializeMap};
-    pub fn serialize<S: Serializer>(
-        audios: &[AudioData],
-        serializer: S,
-    ) -> Result<S::Ok, S::Error> {
-        let mut map = serializer.serialize_map(Some(1))?;
-        match audios {
-            [audio] => map.serialize_entry("audio", audio)?,
-            _ => map.serialize_entry("audios", audios)?,
-        }
-        map.end()
-    }
-    pub fn deserialize<'de, D: Deserializer<'de>>(
-        deserializer: D,
-    ) -> Result<Vec<AudioData>, D::Error> {
-        #[derive(Deserialize)]
-        struct Wire {
-            audio: Option<AudioData>,
-            audios: Option<Vec<AudioData>>,
-        }
-        match Wire::deserialize(deserializer)? {
-            Wire {
-                audio: Some(audio),
-                audios: None,
-            } => Ok(vec![audio]),
-            Wire {
-                audio: None,
-                audios: Some(audios),
-            } if !audios.is_empty() => Ok(audios),
-            _ => Err(serde::de::Error::custom(
-                "expected exactly one nonempty audio or audios field",
-            )),
-        }
     }
 }
 
@@ -376,4 +314,16 @@ pub(crate) fn pcm16_wav(data: Vec<u8>, sample_rate: u32) -> Result<Vec<u8>, Mode
     wav.extend_from_slice(&length.to_le_bytes());
     wav.extend_from_slice(&data);
     Ok(wav)
+}
+
+crate::core::debug::private_debug!(AudioData, AudioInput, AudioResponse);
+
+fn deserialize_audios<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<AudioData>, D::Error> {
+    let list = Vec::<AudioData>::deserialize(deserializer)?;
+    if list.is_empty() {
+        return Err(serde::de::Error::custom("audio result is empty"));
+    }
+    Ok(list)
 }

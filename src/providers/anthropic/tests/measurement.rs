@@ -69,7 +69,7 @@ async fn native_count_preserves_system_and_schema() {
     );
     c.base_url = url;
     assert_eq!(
-        c.count_tokens(&[Message::user("summary")])
+        c.count_tokens(&[Message::user("summary")], &::http::HeaderMap::new())
             .await
             .unwrap()
             .input_tokens,
@@ -90,7 +90,7 @@ async fn invalid_execution_cap_never_dispatches() {
     let mut c = client(LlmOptions::default());
     c.options.max_output_tokens = Some(0);
     assert!(matches!(
-        c.execute(&[Message::user("x")]).await,
+        c.execute(&[Message::user("x")], &::http::HeaderMap::new()).await,
         Err(error) if error.kind() == crate::core::ErrorKind::Validation
     ));
     assert!(matches!(
@@ -119,7 +119,9 @@ async fn standalone_native_count_excludes_client_options() {
             .with_max_output_tokens(20),
     );
     c.base_url = url;
-    c.count_content_tokens("summary").await.unwrap();
+    c.count_content_tokens("summary", &::http::HeaderMap::new())
+        .await
+        .unwrap();
     let request = rx.recv().unwrap();
     let body: Value = serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
     assert_eq!(body["model"], "selected-model");
@@ -145,7 +147,11 @@ async fn native_failures_remain_errors() {
         let (url, rx) = crate::providers::tests::http::serve(status, response);
         let mut c = client(LlmOptions::default());
         c.base_url = url;
-        assert!(c.count_content_tokens("summary").await.is_err());
+        assert!(
+            c.count_content_tokens("summary", &::http::HeaderMap::new())
+                .await
+                .is_err()
+        );
         assert!(
             rx.recv()
                 .unwrap()

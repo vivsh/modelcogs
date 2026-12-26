@@ -8,8 +8,8 @@ fn frame(delta: Value, finish: Value, usage: Value) -> String {
 }
 
 /// Builds an isolated adapter with the normal immutable model/options fields.
-fn client(base_url: String, options: LlmOptions) -> OpenRouterClient {
-    OpenRouterClient {
+fn client(base_url: String, options: LlmOptions) -> ChatCompletionsClient {
+    ChatCompletionsClient {
         http: HttpClient::new(),
         api_key: "test".into(),
         base_url,
@@ -39,7 +39,7 @@ async fn invalid_schema_output_waits_for_terminal_validation() {
         LlmOptions::default().with_output_schema(json!({"type":"string"})),
     );
     let mut stream = client
-        .execute_stream(&[Message::user("hello")])
+        .stream(&[Message::user("hello")], &::http::HeaderMap::new())
         .await
         .unwrap();
     assert!(
@@ -56,7 +56,13 @@ async fn invalid_schema_output_waits_for_terminal_validation() {
         !client.options.tools.is_empty() && client.options.tool_choice != ToolChoice::Disabled;
     crate::providers::tests::http::assert_transport_only(
         &request,
-        build_payload("m", &client.options, &[Message::user("hello")], enabled),
+        build_payload(
+            &Provider::OpenRouter,
+            "m",
+            &client.options,
+            &[Message::user("hello")],
+            enabled,
+        ),
     );
     assert!(request.starts_with("POST /chat/completions "));
     let payload: Value = serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
@@ -76,7 +82,7 @@ async fn rejects_midstream_provider_error() {
         crate::providers::tests::http::serve_content(200, "text/event-stream", body);
     let client = client(base, LlmOptions::default());
     let mut stream = client
-        .execute_stream(&[Message::user("hello")])
+        .stream(&[Message::user("hello")], &::http::HeaderMap::new())
         .await
         .unwrap();
     stream.next().await.unwrap().unwrap();
@@ -98,14 +104,14 @@ async fn completes_text_with_reported_usage() {
         crate::providers::tests::http::serve_stream(vec![(body, std::time::Duration::ZERO)], 0);
     let client = client(base, LlmOptions::default());
     let mut stream = client
-        .execute_stream(&[Message::user("hello")])
+        .stream(&[Message::user("hello")], &::http::HeaderMap::new())
         .await
         .unwrap();
     stream.next().await.unwrap().unwrap();
     let LlmEvent::Completed { response } = stream.next().await.unwrap().unwrap() else {
         panic!("expected completed")
     };
-    let expected = map_response(json!({"id":"r", "model":"echo", "object":"chat.completion.chunk", "choices":[{"message":{"content":"Hello"},"finish_reason":"stop"}], "usage":{"prompt_tokens":7,"completion_tokens":3,"cost":0.0012}}), false).unwrap();
+    let expected = map_response(&Provider::OpenRouter, json!({"id":"r", "model":"echo", "object":"chat.completion.chunk", "choices":[{"message":{"content":"Hello"},"finish_reason":"stop"}], "usage":{"prompt_tokens":7,"completion_tokens":3,"cost":0.0012}}), false).unwrap();
     crate::providers::tests::http::assert_response_eq(&response, &expected);
     assert_eq!(
         crate::GenerationMetadata::provider_cost(&response),
@@ -115,7 +121,7 @@ async fn completes_text_with_reported_usage() {
         crate::GenerationMetadata::provider_request_id(&response),
         Some("mock-stream")
     );
-    assert!(matches!(response.output, LlmOutput::Output(text) if text == "Hello"));
+    assert!(matches!(response.output, LlmOutput::Text(text) if text == "Hello"));
     assert_eq!(response.usage.unwrap().output, Some(3));
     assert_eq!(response.provider_model.as_deref(), Some("echo"));
     assert!(stream.next().await.is_none());
@@ -128,7 +134,7 @@ async fn rejects_reserved_stream_controls_before_io() {
         let options = LlmOptions::default().with_provider_config(json!({key:false}));
         let client = client("http://127.0.0.1:1".into(), options);
         let error = client
-            .execute_stream(&[Message::user("hello")])
+            .stream(&[Message::user("hello")], &::http::HeaderMap::new())
             .await
             .err()
             .unwrap();
@@ -148,7 +154,7 @@ async fn rejects_nested_choice_error_before_partial_content() {
         crate::providers::tests::http::serve_content(200, "text/event-stream", body.clone());
     let client = client(base, LlmOptions::default());
     let mut stream = client
-        .execute_stream(&[Message::user("hello")])
+        .stream(&[Message::user("hello")], &::http::HeaderMap::new())
         .await
         .unwrap();
     assert!(

@@ -47,7 +47,7 @@ async fn required_without_tools_is_validation_error() {
     client.options = opts;
     assert_eq!(
         client
-            .execute(&[Message::user("x")])
+            .execute(&[Message::user("x")], &::http::HeaderMap::new())
             .await
             .unwrap_err()
             .kind(),
@@ -68,7 +68,7 @@ fn disabled_tools_cannot_become_executable() {
     let text = "<function=lookup><parameter=q>x</parameter></function>";
     for opts in [options(ToolChoice::Disabled), LlmOptions::default()] {
         let result = map_response(response(json!({"content":text}), "stop"), &opts).unwrap();
-        assert!(matches!(result.output, LlmOutput::Output(v) if v == text));
+        assert!(matches!(result.output, LlmOutput::Text(v) if v == text));
         let error = map_response(
             response(json!({"tool_calls":[call()]}), "tool_calls"),
             &opts,

@@ -1,6 +1,7 @@
 //! Reusable, checked encodings for model input fields.
 
 use super::InputFields;
+pub use super::result::{FileCombination, FileEncoding, FileResult, TextResult};
 use crate::{
     ErrorKind, ModelError,
     images::{Canvas, ResolutionTier},
@@ -413,7 +414,7 @@ impl CanvasMapping {
             None => false,
         }
     }
-    pub(crate) fn ratio_value(&self, canvas: Canvas) -> Result<String, ModelError> {
+    pub(crate) fn ratio_value(&self, canvas: &Canvas) -> Result<String, ModelError> {
         let mut fields = InputFields::new(None, None)?;
         self.write(&mut fields, canvas)?;
         let path = match &self.ratio {
@@ -522,10 +523,14 @@ impl CanvasMapping {
         self
     }
 
-    pub(crate) fn write(&self, fields: &mut InputFields, canvas: Canvas) -> Result<(), ModelError> {
+    pub(crate) fn write(
+        &self,
+        fields: &mut InputFields,
+        canvas: &Canvas,
+    ) -> Result<(), ModelError> {
         if let Canvas::Exact { width, height } = canvas {
             if let Some(limits) = &self.exact_limits {
-                limits.check(width, height)?;
+                limits.check(*width, *height)?;
             }
             if self.ratio.as_ref().is_some_and(|ratio| match ratio {
                 RatioField::Label(path) | RatioField::Presets { path, .. } => {
@@ -548,12 +553,18 @@ impl CanvasMapping {
                 "aspect ratio conflicts with native exact dimensions",
             ));
         }
+        let (width, height) = match canvas {
+            Canvas::AspectRatio { width, height, .. } | Canvas::Exact { width, height } => {
+                (*width, *height)
+            }
+            _ => return Err(invalid("canvas mapping requires geometry")),
+        };
         match canvas {
             Canvas::AspectRatio { width: 0, .. }
             | Canvas::AspectRatio { height: 0, .. }
             | Canvas::Exact { width: 0, .. }
             | Canvas::Exact { height: 0, .. } => Err(invalid("canvas dimensions must be positive")),
-            Canvas::AspectRatio { width, height } => match &self.ratio {
+            Canvas::AspectRatio { .. } => match &self.ratio {
                 Some(RatioField::Label(path)) => {
                     let (mut divisor, mut remainder) = (width, height);
                     while remainder != 0 {
@@ -584,7 +595,7 @@ impl CanvasMapping {
                 }
                 None => Err(unsupported("translator does not support aspect ratio")),
             },
-            Canvas::Exact { width, height } => match &self.exact {
+            Canvas::Exact { .. } => match &self.exact {
                 Some(ExactSizeField::Size { path, encoding }) => {
                     let value = match encoding {
                         SizeEncoding::TimesSeparated => json!(format!("{width}*{height}")),
@@ -618,6 +629,7 @@ impl CanvasMapping {
                 }
                 None => Err(unsupported("translator cannot guarantee an exact canvas")),
             },
+            _ => Err(invalid("canvas mapping requires geometry")),
         }
     }
 }

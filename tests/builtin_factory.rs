@@ -1,7 +1,6 @@
 //! Built-in factory injection through the public registry API, without provider calls.
-use modelcogs::llm::{
-    LlmBackend, LlmClient, LlmOptions, LlmOutput, LlmResponse, Message, ThinkingLevel,
-};
+use modelcogs::ThinkingLevel;
+use modelcogs::llm::{LlmBackend, LlmClient, LlmOptions, LlmOutput, LlmResponse, Message};
 use modelcogs::registry::{ProviderFactory, ProviderRegistry};
 use modelcogs::{ErrorKind, ModelError, ModelUrl, Provider};
 use std::sync::{
@@ -30,10 +29,14 @@ impl LlmBackend for Backend {
     fn options(&self) -> &LlmOptions {
         &self.options
     }
-    async fn execute(&self, messages: &[Message]) -> Result<LlmResponse, ModelError> {
+    async fn execute(
+        &self,
+        messages: &[Message],
+        _headers: &::http::HeaderMap,
+    ) -> Result<LlmResponse, ModelError> {
         Ok(LlmResponse::new(
             self.url.provider().clone(),
-            LlmOutput::Output(serde_json::json!({"messages": messages.len()})),
+            LlmOutput::Json(serde_json::json!({"messages": messages.len()})),
         ))
     }
 }
@@ -63,10 +66,10 @@ async fn builtin_interception_precedence_and_lifetime() {
         .with_llm_factory(Provider::Anthropic, Factory)
         .unwrap();
     let client = registry
-        .llm(
+        .llm_with(
             "claude:///nested/model?thinking=off&temperature=0.2&base_url=http://127.0.0.1:1",
             LlmOptions::default()
-                .with_thinking(Some(ThinkingLevel::High))
+                .with_thinking(ThinkingLevel::High)
                 .with_temperature(0.9),
         )
         .await
@@ -79,7 +82,7 @@ async fn builtin_interception_precedence_and_lifetime() {
     drop(registry);
     let messages = [Message::user("hello")];
     let response = client.execute(&messages).await.unwrap();
-    assert!(matches!(response.output, LlmOutput::Output(value) if value["messages"] == 1));
+    assert!(matches!(response.output, LlmOutput::Json(value) if value["messages"] == 1));
 }
 
 /// External routes never reach the injected built-in factory, and reserved names stay reserved.
@@ -97,7 +100,7 @@ async fn external_registrations_remain_independent() {
     for provider in Provider::builtins() {
         let raw = format!("{}:///model", provider.as_str());
         let error = registry
-            .llm(&raw, LlmOptions::default())
+            .llm_with(&raw, LlmOptions::default())
             .await
             .err()
             .unwrap();
@@ -109,7 +112,7 @@ async fn external_registrations_remain_independent() {
         Provider::builtins().count()
     );
     let client = registry
-        .llm("acme:///model", LlmOptions::default())
+        .llm_with("acme:///model", LlmOptions::default())
         .await
         .unwrap();
     assert_eq!(
@@ -117,7 +120,7 @@ async fn external_registrations_remain_independent() {
         &Provider::External("acme".into())
     );
     let error = registry
-        .llm("unknown:///model", LlmOptions::default())
+        .llm_with("unknown:///model", LlmOptions::default())
         .await
         .err()
         .unwrap();
@@ -142,7 +145,7 @@ async fn custom_error_is_preserved_without_fallback() {
         .unwrap();
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     let error = registry
-        .llm("ollama:///model?api_key_env=PATH", LlmOptions::default())
+        .llm_with("ollama:///model?api_key_env=PATH", LlmOptions::default())
         .await
         .err()
         .unwrap();
@@ -154,7 +157,7 @@ async fn custom_error_is_preserved_without_fallback() {
     assert_eq!(error.source().unwrap().message(), "cause [REDACTED]");
     assert!(!format!("{error} {error:?}").contains(&std::env::var("PATH").unwrap()));
     let error = registry
-        .embeddings("ollama:///model", Default::default())
+        .embeddings_with("ollama:///model", Default::default())
         .await
         .err()
         .unwrap();
@@ -170,7 +173,7 @@ async fn validation_precedes_custom_dispatch() {
         .with_llm_factory(Provider::Ollama, Reject(calls.clone()))
         .unwrap();
     let error = registry
-        .llm(
+        .llm_with(
             "ollama:///model?base_url=ftp://example.com",
             Default::default(),
         )
@@ -179,7 +182,7 @@ async fn validation_precedes_custom_dispatch() {
         .unwrap();
     assert_eq!(error.kind(), ErrorKind::InvalidUrl);
     let error = registry
-        .llm(
+        .llm_with(
             "ollama:///model",
             LlmOptions::default().with_provider_config(serde_json::json!({"model":"other"})),
         )
@@ -198,14 +201,14 @@ async fn override_rejection_does_not_disable_other_defaults() {
         .with_llm_factory(Provider::Ollama, Reject(calls.clone()))
         .unwrap();
     let error = registry
-        .llm("ollama:///test", Default::default())
+        .llm_with("ollama:///test", Default::default())
         .await
         .err()
         .unwrap();
     assert_eq!(error.message(), "custom factory refusal");
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     registry
-        .embeddings("ollama:///test", Default::default())
+        .embeddings_with("ollama:///test", Default::default())
         .await
         .unwrap();
     assert_eq!(
@@ -226,7 +229,7 @@ async fn provider_aliases_retain_their_target() {
         .unwrap();
     for scheme in ["anthropic", "claude"] {
         let client = registry
-            .llm(&format!("{scheme}:///studio-next"), Default::default())
+            .llm_with(&format!("{scheme}:///studio-next"), Default::default())
             .await
             .unwrap();
         assert_eq!(client.model_url().provider(), &Provider::Anthropic);

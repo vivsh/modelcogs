@@ -22,11 +22,18 @@ pub trait VoiceCloneBackend: Send + Sync {
     fn submit(
         &self,
         request: &VoiceCloneRequest,
+        _headers: &::http::HeaderMap,
     ) -> impl Future<Output = Result<Submission<Voice>, ModelError>> + Send;
+
+    /// Whether submit accepts caller-supplied HTTP headers.
+    fn supports_submit_headers(&self) -> bool {
+        false
+    }
     /// Checks the receipt once. A failed check leaves the receipt available for another attempt.
     fn poll(
         &self,
         _receipt: &JobReceipt,
+        _headers: &::http::HeaderMap,
     ) -> impl Future<Output = Result<JobStatus<Voice>, ModelError>> + Send {
         async {
             Err(ModelError::new(
@@ -35,21 +42,10 @@ pub trait VoiceCloneBackend: Send + Sync {
             ))
         }
     }
-    /// Performs `submit` with validated headers on its selected HTTP request. Unsupported by default.
-    fn submit_with_headers(
-        &self,
-        _request: &VoiceCloneRequest,
-        _headers: &::http::HeaderMap,
-    ) -> impl Future<Output = Result<Submission<Voice>, ModelError>> + Send {
-        async { Err(crate::provider_call::unsupported()) }
-    }
-    /// Performs `poll` with validated headers on its selected HTTP request. Unsupported by default.
-    fn poll_with_headers(
-        &self,
-        _receipt: &JobReceipt,
-        _headers: &::http::HeaderMap,
-    ) -> impl Future<Output = Result<JobStatus<Voice>, ModelError>> + Send {
-        async { Err(crate::provider_call::unsupported()) }
+
+    /// Whether poll accepts caller-supplied HTTP headers.
+    fn supports_poll_headers(&self) -> bool {
+        false
     }
 }
 
@@ -72,6 +68,7 @@ fn validate_request<B: VoiceCloneBackend>(
 crate::audio::dispatch::audio_job_client! {
     client: VoiceCloneClient, backend: VoiceCloneBackend, erased: ErasedVoiceCloneBackend,
     request: VoiceCloneRequest, submitted: Submission<Voice>, output: Voice,
+    operation: crate::JobOperation::VoiceClone { transcript: None, voice_id: None },
     /// Checks the model's request and callback requirements locally. Submission performs the same checks.
     validate: validate_request,
 }

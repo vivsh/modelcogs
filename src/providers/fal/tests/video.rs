@@ -33,7 +33,7 @@ async fn image_to_video_end_to_end() {
                 end_image: None,
             },
             webhook_url: Some("https://app.example/hooks?job=1&token=private".into()),
-            ..Default::default()
+            ..VideoRequest::new("", crate::video::VideoInput::TextToVideo)
         })
         .await
         .unwrap();
@@ -71,7 +71,7 @@ async fn wan_defers_inline_frame_encoding_until_submission() {
     };
     let request = |data: &str, end_image| {
         VideoRequest::new(
-            "Boat".into(),
+            "Boat",
             VideoInput::ImageToVideo {
                 start_image: frame(data),
                 end_image,
@@ -110,7 +110,7 @@ async fn wan_defers_inline_frame_encoding_until_submission() {
         },
     ] {
         let invalid = VideoRequest::new(
-            "Boat".into(),
+            "Boat",
             VideoInput::ImageToVideo {
                 start_image,
                 end_image: None,
@@ -129,7 +129,12 @@ async fn wan_defers_inline_frame_encoding_until_submission() {
     assert!(error.to_string().contains("base64"));
     assert!(calls.try_recv().is_err());
 
-    client.submit(&request("YWJj", None)).await.unwrap();
+    client
+        .submit(&request("YWJj", None))
+        .await
+        .unwrap()
+        .into_receipt()
+        .expect("video is queued");
     let wire = calls.try_recv().unwrap();
     let body: Value = serde_json::from_str(wire.split_once("\r\n\r\n").unwrap().1).unwrap();
     assert_eq!(
@@ -145,7 +150,7 @@ fn native() -> VideoRequest {
         input: VideoInput::Native {
             payload: json!({"prompt":"native"}),
         },
-        ..Default::default()
+        ..VideoRequest::new("", crate::video::VideoInput::TextToVideo)
     }
 }
 
@@ -175,7 +180,7 @@ async fn invalid_submissions_fail_before_network() {
     let client = local_client("http://127.0.0.1:1", "owner/custom").await;
     let req = VideoRequest {
         prompt: "typed".into(),
-        ..Default::default()
+        ..VideoRequest::new("", crate::video::VideoInput::TextToVideo)
     };
     assert_eq!(
         client.submit(&req).await.unwrap_err().kind(),
@@ -371,7 +376,9 @@ async fn lip_sync_resumes_after_restart() {
         .await
         .submit(&request)
         .await
-        .unwrap();
+        .unwrap()
+        .into_receipt()
+        .expect("video is queued");
     let receipt: JobReceipt = serde_json::from_str(&serde_json::to_string(&job).unwrap()).unwrap();
     let fresh = local_client(&base, "fal-ai/sync-lipsync/v2").await;
     assert!(matches!(
@@ -530,5 +537,5 @@ use crate::video::tests_support::VideoFixture as _;
 
 use crate::ErrorKind;
 fn job(model: &str, id: &str) -> JobReceipt {
-    JobReceipt::new(id.into(), Provider::Fal, model.into(), JobOperation::Video)
+    JobReceipt::new(id.into(), Provider::Fal, model.into(), JobOperation::Video).unwrap()
 }

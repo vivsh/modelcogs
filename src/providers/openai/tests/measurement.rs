@@ -72,7 +72,10 @@ async fn native_count_uses_configured_endpoint_and_full_input() {
     );
     c.base_url = base_url;
     let result = c
-        .count_tokens(&[Message::user("summary and current input")])
+        .count_tokens(
+            &[Message::user("summary and current input")],
+            &::http::HeaderMap::new(),
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -98,7 +101,10 @@ async fn native_count_does_not_fallback() {
         let (base_url, requests) = crate::providers::tests::http::serve(status, json!({}));
         let mut c = client(LlmOptions::default());
         c.base_url = base_url;
-        let error = c.count_content_tokens("summary").await.unwrap_err();
+        let error = c
+            .count_content_tokens("summary", &::http::HeaderMap::new())
+            .await
+            .unwrap_err();
         if status == 404 {
             assert!(error.kind() == crate::core::ErrorKind::UnsupportedCapability);
         } else {
@@ -121,7 +127,7 @@ async fn rejected_cap_is_not_retried() {
     let mut c = client(LlmOptions::default().with_max_output_tokens(7));
     c.base_url = base_url;
     assert!(matches!(
-        c.execute(&[Message::user("x")]).await,
+        c.execute(&[Message::user("x")], &::http::HeaderMap::new()).await,
         Err(error) if error.kind() == crate::core::ErrorKind::Http
     ));
     let request = requests.recv().unwrap();
@@ -135,7 +141,7 @@ async fn invalid_execution_cap_never_dispatches() {
     let mut c = client(LlmOptions::default());
     c.options.max_output_tokens = Some(0);
     assert!(matches!(
-        c.execute(&[Message::user("x")]).await,
+        c.execute(&[Message::user("x")], &::http::HeaderMap::new()).await,
         Err(error) if error.kind() == crate::core::ErrorKind::Validation
     ));
     assert!(matches!(
@@ -155,7 +161,9 @@ async fn standalone_native_count_excludes_client_options() {
             .with_max_output_tokens(20),
     );
     c.base_url = url;
-    c.count_content_tokens("summary").await.unwrap();
+    c.count_content_tokens("summary", &::http::HeaderMap::new())
+        .await
+        .unwrap();
     let request = rx.recv().unwrap();
     let body: Value = serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
     assert_eq!(
@@ -172,7 +180,7 @@ async fn missing_model_is_not_endpoint_absence() {
     let mut c = client(LlmOptions::default());
     c.base_url = url;
     assert!(matches!(
-        c.count_content_tokens("summary").await,
+        c.count_content_tokens("summary", &::http::HeaderMap::new()).await,
         Err(error) if error.kind() == crate::core::ErrorKind::Http
     ));
 }

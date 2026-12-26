@@ -26,8 +26,12 @@ pub(in crate::providers) fn chunk(
     }
     let value = json(data, provider.clone())?;
     crate::llm::counting::check_output_limit(provider.clone(), &value)?;
-    if provider == Provider::OpenRouter {
-        crate::providers::openrouter::check_response_failure(&value, "streaming generation")?;
+    if matches!(provider, Provider::OpenRouter | Provider::WaveSpeed) {
+        crate::providers::openrouter::check_response_failure(
+            &provider,
+            &value,
+            "streaming generation",
+        )?;
     }
     update_metadata(&value, assembled)?;
     let Some(choice) = selected_choice(&value)? else {

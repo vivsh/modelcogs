@@ -72,7 +72,7 @@ fn i2v() -> VideoRequest {
             start_image: image(),
             end_image: None,
         },
-        ..Default::default()
+        ..VideoRequest::new("", crate::video::VideoInput::TextToVideo)
     }
 }
 fn motion() -> VideoRequest {
@@ -82,7 +82,7 @@ fn motion() -> VideoRequest {
             driving_video: video(),
         },
         provider_config: Some(json!({"character_orientation":"video"})),
-        ..Default::default()
+        ..VideoRequest::new("", crate::video::VideoInput::TextToVideo)
     }
 }
 
@@ -93,7 +93,7 @@ fn text_endpoints_map_prompt_and_native_controls() {
         let req = VideoRequest {
             prompt: "Walk".into(),
             provider_config: Some(json!({"duration":"3"})),
-            ..Default::default()
+            ..VideoRequest::new("", crate::video::VideoInput::TextToVideo)
         };
         let result = payload(model, &None, &req).unwrap();
         assert_eq!(result["prompt"], "Walk");
@@ -215,7 +215,7 @@ fn native_escape_hatch_preserves_payload() {
             payload: json!({"prompt":"native","custom":[1,2],"duration":"7"}),
         },
         provider_config: Some(json!({"duration":"3","setting":true})),
-        ..Default::default()
+        ..VideoRequest::new("", crate::video::VideoInput::TextToVideo)
     };
     let output = payload(
         "owner/custom",
@@ -235,7 +235,7 @@ fn native_input_is_explicit() {
     let mut req = VideoRequest {
         input: VideoInput::Native { payload: json!({}) },
         prompt: "typed".into(),
-        ..Default::default()
+        ..VideoRequest::new("", crate::video::VideoInput::TextToVideo)
     };
     assert!(payload("owner/custom", &None, &req).is_err());
     req.prompt.clear();

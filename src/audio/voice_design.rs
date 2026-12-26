@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Immutable native defaults for a voice design client.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 #[non_exhaustive]
 pub struct VoiceDesignOptions {
     /// Native provider settings, overridden by request settings and typed inputs.
@@ -16,13 +16,13 @@ impl VoiceDesignOptions {
     /// Constructs an adapter or fails if the selected provider/model cannot design voices.
     pub async fn create(self, model_url: &str) -> Result<VoiceDesignClient, ModelError> {
         crate::registry::ProviderRegistry::standalone_for(model_url)?
-            .voice_design(model_url, self)
+            .voice_design_with(model_url, self)
             .await
     }
 }
 
 /// Describes a voice and the exact words to use when auditioning it.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct VoiceDesignRequest {
     /// Per-request HTTPS completion callback for supported queued providers.
@@ -39,7 +39,7 @@ pub struct VoiceDesignRequest {
 }
 
 /// Auditionable recording, not implicitly a registered or synthesis-ready voice.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct VoicePreview {
     /// Generated recording and transcript.
@@ -51,7 +51,7 @@ pub struct VoicePreview {
 }
 
 /// Generated previews in provider order, owned entirely by the caller.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct VoiceDesignResponse {
     /// Nonempty list of auditionable candidates.
@@ -85,18 +85,18 @@ impl VoiceDesignOptions {
 
 impl VoiceDesignRequest {
     /// Constructs required values; optional controls start unset.
-    pub fn new(description: String, text: String) -> Self {
+    pub fn new(description: impl Into<String>, text: impl Into<String>) -> Self {
         Self {
-            description,
-            text,
+            description: description.into(),
+            text: text.into(),
             language: None,
             provider_config: None,
             webhook_url: None,
         }
     }
     /// Sets `language` for this value.
-    pub fn with_language(mut self, value: String) -> Self {
-        self.language = Some(value);
+    pub fn with_language(mut self, value: impl Into<String>) -> Self {
+        self.language = Some(value.into());
         self
     }
     /// Sets `provider_config` for this value.
@@ -105,24 +105,24 @@ impl VoiceDesignRequest {
         self
     }
     /// Requests a completion callback. Submission validates the URL and backend support.
-    pub fn with_webhook_url(mut self, value: String) -> Self {
-        self.webhook_url = Some(value);
+    pub fn with_webhook_url(mut self, value: impl Into<String>) -> Self {
+        self.webhook_url = Some(value.into());
         self
     }
 }
 
 impl VoicePreview {
     /// Constructs required values; optional controls start unset.
-    pub fn new(sample: VoiceSample, scope: String) -> Self {
+    pub fn new(sample: VoiceSample, scope: impl Into<String>) -> Self {
         Self {
             sample,
-            scope,
+            scope: scope.into(),
             registration_token: None,
         }
     }
     /// Sets `registration_token` for this value.
-    pub fn with_registration_token(mut self, value: String) -> Self {
-        self.registration_token = Some(value);
+    pub fn with_registration_token(mut self, value: impl Into<String>) -> Self {
+        self.registration_token = Some(value.into());
         self
     }
 }
@@ -146,3 +146,10 @@ impl VoiceDesignResponse {
         self
     }
 }
+
+crate::core::debug::private_debug!(
+    VoiceDesignOptions,
+    VoiceDesignRequest,
+    VoicePreview,
+    VoiceDesignResponse
+);

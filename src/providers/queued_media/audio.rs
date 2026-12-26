@@ -8,7 +8,10 @@ use crate::audio::{
     speech::{
         SpeechBackend, SpeechClient, SpeechInput, SpeechOptions, SpeechRequest, SpeechResponse,
     },
-    stt::{SttBackend, SttClient, SttOptions, SttRequest, SttResponse},
+    transcription::{
+        TranscriptionBackend, TranscriptionClient, TranscriptionOptions, TranscriptionRequest,
+        TranscriptionResponse,
+    },
     voice::VoiceData,
 };
 use crate::core::error::http;
@@ -78,11 +81,11 @@ pub(in crate::providers) fn music(
 
 pub(in crate::providers) fn stt(
     url: &ModelUrl,
-    options: SttOptions,
-) -> Result<SttClient, ModelError> {
-    let mapping: Arc<dyn Translator<SttRequest>> =
+    options: TranscriptionOptions,
+) -> Result<TranscriptionClient, ModelError> {
+    let mapping: Arc<dyn Translator<TranscriptionRequest>> =
         options.translator.ok_or_else(|| missing_mapping(STT))?;
-    Ok(SttClient::from_backend(Backend::new(
+    Ok(TranscriptionClient::from_backend(Backend::new(
         url,
         options.provider_config,
         mapping,
@@ -277,13 +280,12 @@ impl SpeechBackend for Backend<dyn Translator<SpeechRequest>> {
     fn supports_webhook_url(&self) -> bool {
         true
     }
-    async fn submit(
-        &self,
-        request: &SpeechRequest,
-    ) -> Result<Submission<SpeechResponse>, ModelError> {
-        self.submit_with_headers(request, &HeaderMap::new()).await
+
+    fn supports_submit_headers(&self) -> bool {
+        true
     }
-    async fn submit_with_headers(
+
+    async fn submit(
         &self,
         request: &SpeechRequest,
         headers: &HeaderMap,
@@ -298,10 +300,12 @@ impl SpeechBackend for Backend<dyn Translator<SpeechRequest>> {
         )
         .await
     }
-    async fn poll(&self, receipt: &JobReceipt) -> Result<JobStatus<SpeechResponse>, ModelError> {
-        self.poll_with_headers(receipt, &HeaderMap::new()).await
+
+    fn supports_poll_headers(&self) -> bool {
+        true
     }
-    async fn poll_with_headers(
+
+    async fn poll(
         &self,
         receipt: &JobReceipt,
         headers: &HeaderMap,
@@ -350,10 +354,12 @@ macro_rules! queued_audio {
             fn supports_webhook_url(&self) -> bool {
                 true
             }
-            async fn submit(&self, request: &$request) -> Result<Submission<$output>, ModelError> {
-                self.submit_with_headers(request, &HeaderMap::new()).await
+
+            fn supports_submit_headers(&self) -> bool {
+                true
             }
-            async fn submit_with_headers(
+
+            async fn submit(
                 &self,
                 request: &$request,
                 headers: &HeaderMap,
@@ -368,10 +374,12 @@ macro_rules! queued_audio {
                 )
                 .await
             }
-            async fn poll(&self, receipt: &JobReceipt) -> Result<JobStatus<$output>, ModelError> {
-                self.poll_with_headers(receipt, &HeaderMap::new()).await
+
+            fn supports_poll_headers(&self) -> bool {
+                true
             }
-            async fn poll_with_headers(
+
+            async fn poll(
                 &self,
                 receipt: &JobReceipt,
                 headers: &HeaderMap,
@@ -416,14 +424,14 @@ queued_audio!(
     )
 );
 queued_audio!(
-    SttBackend,
-    SttRequest,
+    TranscriptionBackend,
+    TranscriptionRequest,
     STT,
-    |_: &SttRequest| JobOperation::Transcription,
+    |_: &TranscriptionRequest| JobOperation::Transcription,
     JobOperation::Transcription,
-    SttResponse,
-    |request: &SttRequest| hosted(request.audio()),
-    |backend: &Backend<dyn Translator<SttRequest>>, receipt: &JobReceipt, job: &Value| {
+    TranscriptionResponse,
+    |request: &TranscriptionRequest| hosted(request.audio()),
+    |backend: &Backend<dyn Translator<TranscriptionRequest>>, receipt: &JobReceipt, job: &Value| {
         let text_field = "text";
         let projected = backend
             .translator
@@ -448,7 +456,7 @@ queued_audio!(
                     ),
                 )
             })?;
-        Ok(SttResponse::new(text.into())
+        Ok(TranscriptionResponse::new(text)
             .with_provider(Provider::WaveSpeed)
             .with_provider_model(&backend.model)
             .with_provider_request_id(&receipt.id)

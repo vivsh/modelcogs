@@ -24,7 +24,7 @@ fn url(base: &str, model: &str) -> String {
 
 fn request() -> VideoRequest {
     VideoRequest::new(
-        "Pan".into(),
+        "Pan",
         VideoInput::ImageToVideo {
             start_image: ImageData::Url {
                 url: "https://assets.example/start.png".into(),
@@ -149,23 +149,32 @@ struct MockVideo {
 
 impl VideoBackend for MockVideo {
     /// Preserves actual target identity and echoes the checked input as mock receipt metadata.
-    async fn submit(&self, req: &VideoRequest) -> Result<JobReceipt, ModelError> {
+    async fn submit(
+        &self,
+        req: &VideoRequest,
+        _headers: &::http::HeaderMap,
+    ) -> Result<JobReceipt, ModelError> {
         let mut receipt = JobReceipt::new(
             "mock-id".into(),
             self.provider.clone(),
             self.model.clone(),
             JobOperation::Video,
-        );
+        )
+        .unwrap();
         let mut fields = InputFields::new(self.defaults.as_ref(), req.provider_config())?;
         if let Some(mapper) = &self.mapper {
             mapper.translate(&self.model, req, &mut fields)?;
         }
-        receipt.raw_metadata = Some(Value::Object(fields.finish()?));
+        receipt = receipt.with_raw_metadata(Some(Value::Object(fields.finish()?)));
         Ok(receipt)
     }
 
-    async fn poll(&self, receipt: &JobReceipt) -> Result<JobStatus<VideoResponse>, ModelError> {
-        assert_eq!(receipt.provider_model, self.model);
+    async fn poll(
+        &self,
+        receipt: &JobReceipt,
+        _headers: &::http::HeaderMap,
+    ) -> Result<JobStatus<VideoResponse>, ModelError> {
+        assert_eq!(receipt.provider_model(), self.model);
         Ok(JobStatus::Running { retry_after: None })
     }
 }
@@ -187,23 +196,28 @@ async fn external_video_only_factory_uses_selected_fields() {
     let route = "studio:///vendor/animate";
     assert!(
         registry
-            .image(route, ImageOptions::default())
+            .image_with(route, ImageOptions::default())
             .await
             .is_err()
     );
     let client = registry
-        .video(
+        .video_with(
             route,
             VideoOptions::default().with_provider_config(json!({"seed":3})),
         )
         .await
         .unwrap();
     drop(registry);
-    let job = client.submit(&request()).await.unwrap();
-    assert_eq!(job.provider, Provider::External("studio".into()));
+    let job = client
+        .submit(&request())
+        .await
+        .unwrap()
+        .into_receipt()
+        .expect("video is queued");
+    assert_eq!(job.provider(), &Provider::External("studio".into()));
     assert_eq!(
-        job.raw_metadata,
-        json!({"first":"https://assets.example/start.png","prompt":"Pan","seed":3}).into()
+        job.raw_metadata(),
+        Some(&json!({"first":"https://assets.example/start.png","prompt":"Pan","seed":3}))
     );
     assert!(matches!(
         client.poll(&job).await.unwrap(),
@@ -239,7 +253,7 @@ async fn ambiguous_guards_fail_before_construction() {
         }
         .unwrap();
         let error = registry
-            .video("fal:///vendor/a", VideoOptions::default())
+            .video_with("fal:///vendor/a", VideoOptions::default())
             .await
             .err()
             .unwrap();
@@ -277,14 +291,19 @@ async fn guard_partition_and_provider_aliases() {
         .unwrap();
     for (id, key) in [("special", "exception"), ("v2/other", "regular")] {
         let client = registry
-            .video(
+            .video_with(
                 &format!("claude:///vendor/{id}?base_url=https://example.test"),
                 VideoOptions::default(),
             )
             .await
             .unwrap();
-        let receipt = client.submit(&request()).await.unwrap();
-        assert!(receipt.raw_metadata.unwrap().get(key).is_some());
+        let receipt = client
+            .submit(&request())
+            .await
+            .unwrap()
+            .into_receipt()
+            .expect("video is queued");
+        assert!(receipt.raw_metadata().unwrap().get(key).is_some());
     }
 }
 
@@ -330,12 +349,12 @@ async fn decorator_forwards_checked_fields_and_native_bypass() {
         )
         .unwrap();
     let client = registry
-        .video(&target, VideoOptions::default())
+        .video_with(&target, VideoOptions::default())
         .await
         .unwrap();
     drop(registry);
-    client.submit(&request()).await.unwrap();
-    client
+    let _ = client.submit(&request()).await.unwrap();
+    let _ = client
         .submit(&VideoRequest::new(
             String::new(),
             VideoInput::Native {
@@ -372,7 +391,7 @@ async fn factory_authority_and_registration_validation() {
         .with_video_factory(Provider::Fal, Reject)
         .unwrap();
     let err = registry
-        .video("fal:///vendor/a", VideoOptions::default())
+        .video_with("fal:///vendor/a", VideoOptions::default())
         .await
         .err()
         .unwrap();
@@ -381,7 +400,7 @@ async fn factory_authority_and_registration_validation() {
         .with_video_translator("fal:///**", VideoTranslator::generate())
         .unwrap();
     let err = registry
-        .video("fal:///vendor/a", VideoOptions::default())
+        .video_with("fal:///vendor/a", VideoOptions::default())
         .await
         .err()
         .unwrap();
@@ -430,11 +449,11 @@ async fn borrowed_image_planner_checks_counts_without_fake_references() {
         )
         .unwrap();
     let client = registry
-        .image(&url(&base, "studio/edit"), ImageOptions::default())
+        .image_with(&url(&base, "studio/edit"), ImageOptions::default())
         .await
         .unwrap();
     drop(registry);
-    let request = ImageRequest::new("Draw".into());
+    let request = ImageRequest::new("Draw");
     client.validate_plan(&request, 1).unwrap();
     assert!(client.validate_plan(&request, 2).is_err());
     assert!(client.validate(&request).is_err());
@@ -442,7 +461,7 @@ async fn borrowed_image_planner_checks_counts_without_fake_references() {
     let ready = request.with_references(vec![ImageData::Url {
         url: "https://assets.example/start.png".into(),
     }]);
-    client.generate_image(&ready).await.unwrap();
+    client.generate_and_wait(&ready).await.unwrap();
     let wire = wires.try_recv().unwrap();
     assert!(wire.contains("https://assets.example/start.png"));
 }
@@ -473,8 +492,20 @@ async fn canonical_provider_iteration_and_explicit_override_are_complete() {
     }
     for provider in Provider::builtins() {
         let url = format!("{}:///vendor/model", provider.as_str());
-        let client = registry.video(&url, VideoOptions::default()).await.unwrap();
-        assert_eq!(client.submit(&request()).await.unwrap().provider, provider);
+        let client = registry
+            .video_with(&url, VideoOptions::default())
+            .await
+            .unwrap();
+        assert_eq!(
+            client
+                .submit(&request())
+                .await
+                .unwrap()
+                .into_receipt()
+                .unwrap()
+                .provider(),
+            &provider
+        );
     }
     assert_eq!(
         studio.0.load(Ordering::Relaxed),
@@ -500,7 +531,7 @@ async fn wan_never_retries_a_failed_application_translation() {
         )
         .unwrap();
     let client = registry
-        .video(&target, VideoOptions::default())
+        .video_with(&target, VideoOptions::default())
         .await
         .unwrap();
     assert_eq!(
@@ -508,7 +539,7 @@ async fn wan_never_retries_a_failed_application_translation() {
         "application rejected frame"
     );
     assert!(wires.try_recv().is_err());
-    VideoOptions::default()
+    let _ = VideoOptions::default()
         .create(&target)
         .await
         .unwrap()
@@ -526,7 +557,7 @@ async fn builtin_delegation_rejects_a_mapping_without_a_supported_transport() {
         .unwrap()
         .with_video_translator("ollama:///video/**", VideoTranslator::animate("opening"))
         .unwrap()
-        .video("ollama:///video/model", VideoOptions::default())
+        .video_with("ollama:///video/model", VideoOptions::default())
         .await;
     assert_eq!(
         result.err().unwrap().kind(),
@@ -550,15 +581,20 @@ async fn only_matching_patterns_restrict_external_paths() {
         )
         .unwrap();
     let client = registry
-        .video("studio:///org/model%2Bv2", VideoOptions::default())
+        .video_with("studio:///org/model%2Bv2", VideoOptions::default())
         .await
         .unwrap();
-    let receipt = client.submit(&request()).await.unwrap();
-    assert_eq!(receipt.provider_model, "org/model%2Bv2");
-    assert_eq!(receipt.raw_metadata, Some(json!({})));
+    let receipt = client
+        .submit(&request())
+        .await
+        .unwrap()
+        .into_receipt()
+        .expect("video is queued");
+    assert_eq!(receipt.provider_model(), "org/model%2Bv2");
+    assert_eq!(receipt.raw_metadata(), Some(&json!({})));
     for prefix in ["other", "guarded"] {
         let error = registry
-            .video(
+            .video_with(
                 &format!("studio:///{prefix}/model%2Bv2"),
                 VideoOptions::default(),
             )
@@ -594,11 +630,11 @@ async fn exact_routes_distinguish_translation_from_provider_support() {
         let registry = crate::catalog_fixture::registry();
         let locator = |model: &str| format!("{scheme}:///{model}?api_key_env=CARGO_PKG_VERSION");
         registry
-            .image(&locator(image), ImageOptions::default())
+            .image_with(&locator(image), ImageOptions::default())
             .await
             .unwrap();
         registry
-            .video(&locator(video), VideoOptions::default())
+            .video_with(&locator(video), VideoOptions::default())
             .await
             .unwrap();
         let pattern = format!("{scheme}:///**");
@@ -608,11 +644,11 @@ async fn exact_routes_distinguish_translation_from_provider_support() {
             .with_image_translator(&pattern, ImageTranslator::generate())
             .unwrap();
         registry
-            .image(&locator(new_image), ImageOptions::default())
+            .image_with(&locator(new_image), ImageOptions::default())
             .await
             .unwrap();
         registry
-            .video(&locator(new_video), VideoOptions::default())
+            .video_with(&locator(new_video), VideoOptions::default())
             .await
             .unwrap();
     }
@@ -630,7 +666,7 @@ async fn queued_route_grammar_is_enforced() {
             .unwrap();
         let url = format!("{scheme}:///{target}?api_key_env=CARGO_PKG_VERSION");
         let error = registry
-            .image(&url, ImageOptions::default())
+            .image_with(&url, ImageOptions::default())
             .await
             .err()
             .unwrap();
@@ -641,24 +677,28 @@ async fn queued_route_grammar_is_enforced() {
 #[tokio::test]
 async fn wavespeed_audio_and_voice_require_a_declared_contract() {
     use modelcogs::audio::{
-        music::MusicOptions, sound::SoundOptions, speech::SpeechOptions, stt::SttOptions,
-        voice_clone::VoiceCloneOptions,
+        music::MusicOptions, sound::SoundOptions, speech::SpeechOptions,
+        transcription::TranscriptionOptions, voice_clone::VoiceCloneOptions,
     };
     let url = "wavespeed:///vendor/unknown?api_key_env=CARGO_PKG_VERSION";
-    let registry = ProviderRegistry::with_builtins();
+    let registry = ProviderRegistry::with_builtin_transports();
     fn check<T>(result: Result<T, ModelError>) {
         assert_eq!(
             result.err().unwrap().kind(),
             ErrorKind::UnsupportedCapability
         );
     }
-    check(registry.speech(url, SpeechOptions::default()).await);
-    check(registry.sound(url, SoundOptions::default()).await);
-    check(registry.music(url, MusicOptions::default()).await);
-    check(registry.stt(url, SttOptions::default()).await);
+    check(registry.speech_with(url, SpeechOptions::default()).await);
+    check(registry.sound_with(url, SoundOptions::default()).await);
+    check(registry.music_with(url, MusicOptions::default()).await);
     check(
         registry
-            .voice_clone(url, VoiceCloneOptions::default())
+            .transcription_with(url, TranscriptionOptions::default())
+            .await,
+    );
+    check(
+        registry
+            .voice_clone_with(url, VoiceCloneOptions::default())
             .await,
     );
 }

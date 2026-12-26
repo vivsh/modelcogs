@@ -22,7 +22,7 @@ async fn sound_receipt_survives_restart() {
     ]);
     let Submission::Queued(job) = sound(&base)
         .submit(
-            &SoundRequest::new("rain".into())
+            &SoundRequest::new("rain")
                 .with_duration_seconds(2.0)
                 .with_looped(true),
         )
@@ -58,19 +58,25 @@ async fn sound_receipt_survives_restart() {
 #[tokio::test]
 async fn sound_rejects_invalid_input_and_receipts() {
     let client = sound("http://127.0.0.1:1");
-    for duration in [f64::NAN, 0.49, 22.01, f64::INFINITY] {
+    for (duration, kind) in [
+        (f64::NAN, ErrorKind::Validation),
+        (0.49, ErrorKind::UnsupportedCapability),
+        (22.01, ErrorKind::UnsupportedCapability),
+        (f64::INFINITY, ErrorKind::Validation),
+    ] {
         let error = client
-            .submit(&SoundRequest::new("rain".into()).with_duration_seconds(duration))
+            .submit(&SoundRequest::new("rain").with_duration_seconds(duration))
             .await
             .unwrap_err();
-        assert_eq!(error.kind(), ErrorKind::Validation);
+        assert_eq!(error.kind(), kind);
     }
     let mut job = JobReceipt::new(
         "job".into(),
         Provider::Fal,
         "fixture".into(),
         JobOperation::Sound,
-    );
+    )
+    .unwrap();
     job.provider_model = "fal-ai/elevenlabs/sound-effects/v2".into();
     job.status_url = Some("http://evil.example/status".into());
     job.response_url = Some("http://127.0.0.1:1/fal-ai/elevenlabs/requests/job".into());
@@ -97,7 +103,7 @@ async fn ace_step_music_uses_its_native_controls() {
     url.base_url = Some(base);
     url.api_key = Some("dummy-secret".into());
     let client = new_music(&url, MusicOptions::default()).unwrap();
-    let request = MusicRequest::new("instrumental chamber music".into())
+    let request = MusicRequest::new("instrumental chamber music")
         .with_duration_seconds(30.0)
         .with_instrumental(true);
 
@@ -135,9 +141,9 @@ async fn music_mapping_and_restart() {
     let options = MusicOptions::default().with_provider_config(
         json!({"music_length_ms": 4000, "force_instrumental": true, "output_format":"pcm_8000"}),
     );
-    let request = MusicRequest::new("jazz".into())
+    let request = MusicRequest::new("jazz")
         .with_duration_seconds(3.1236)
-        .with_instrumental(false)
+        .with_instrumental_hint(false)
         .with_provider_config(json!({"music_length_ms": 5000}));
     let Submission::Queued(receipt) = music(&base, options).submit(&request).await.unwrap() else {
         panic!("expected queued music")
@@ -169,7 +175,7 @@ async fn music_validation_precedes_submission() {
     for seconds in [f64::NAN, f64::INFINITY, 2.999, 600.001] {
         assert_eq!(
             client
-                .submit(&MusicRequest::new("jazz".into()).with_duration_seconds(seconds))
+                .submit(&MusicRequest::new("jazz").with_duration_seconds(seconds))
                 .await
                 .unwrap_err()
                 .kind(),
@@ -184,7 +190,7 @@ async fn music_validation_precedes_submission() {
     ] {
         assert_eq!(
             client
-                .submit(&MusicRequest::new("jazz".into()).with_provider_config(config))
+                .submit(&MusicRequest::new("jazz").with_provider_config(config))
                 .await
                 .unwrap_err()
                 .kind(),
@@ -204,7 +210,8 @@ async fn remote_failure_and_transport_errors() {
         Provider::Fal,
         "fixture".into(),
         JobOperation::Sound,
-    );
+    )
+    .unwrap();
     job.provider_model = "fal-ai/elevenlabs/sound-effects/v2".into();
     job.status_url = Some(format!("{base}/fal-ai/elevenlabs/requests/job/status"));
     job.response_url = Some(format!("{base}/fal-ai/elevenlabs/requests/job"));
@@ -233,7 +240,8 @@ async fn malformed_result_is_error() {
             Provider::Fal,
             "fixture".into(),
             JobOperation::Sound,
-        );
+        )
+        .unwrap();
         job.provider_model = "fal-ai/elevenlabs/sound-effects/v2".into();
         job.status_url = Some(format!("{base}/fal-ai/elevenlabs/requests/job/status"));
         job.response_url = Some(format!("{base}/fal-ai/elevenlabs/requests/job"));
@@ -269,7 +277,8 @@ async fn queue_redirect_is_not_followed() {
         Provider::Fal,
         "fixture".into(),
         JobOperation::Sound,
-    );
+    )
+    .unwrap();
     job.provider_model = "fal-ai/elevenlabs/sound-effects/v2".into();
     job.status_url = Some(format!("{base}/fal-ai/elevenlabs/requests/job/status"));
     job.response_url = Some(format!("{base}/fal-ai/elevenlabs/requests/job"));
@@ -277,7 +286,7 @@ async fn queue_redirect_is_not_followed() {
     worker.join().unwrap();
 }
 
-/// Typed sound controls override client and request defaults without mutating either.
+/// Native per-request sound controls override client defaults and retain fixed output encoding.
 #[tokio::test]
 async fn sound_precedence_and_bounds() {
     let (base, calls) = serve(vec![reply(
@@ -293,17 +302,15 @@ async fn sound_precedence_and_bounds() {
         ),
     )
     .unwrap();
-    let request = SoundRequest::new("bell".into())
-        .with_provider_config(json!({"loop":false, "duration_seconds":2.0}))
-        .with_duration_seconds(22.0)
-        .with_looped(true);
-    client.submit(&request).await.unwrap();
+    let request = SoundRequest::new("bell")
+        .with_provider_config(json!({"loop":true, "duration_seconds":22.0}));
+    let _ = client.submit(&request).await.unwrap();
     let call = calls.recv().unwrap();
     let body: Value = serde_json::from_str(call.split_once("\r\n\r\n").unwrap().1).unwrap();
     assert_eq!(body["duration_seconds"], 22.0);
     assert_eq!(body["loop"], true);
     assert_eq!(body["output_format"], "mp3_44100_128");
-    assert_eq!(request.provider_config.unwrap()["duration_seconds"], 2.0);
+    assert_eq!(request.provider_config.unwrap()["duration_seconds"], 22.0);
 }
 
 /// Receipts reject foreign models, unsafe URL syntax and unknown provider statuses.
@@ -316,7 +323,8 @@ async fn receipt_validation_and_unknown_status() {
         Provider::Fal,
         "fixture".into(),
         JobOperation::Sound,
-    );
+    )
+    .unwrap();
     job.provider_model = "fal-ai/elevenlabs/music".into();
     job.status_url = Some(format!("{base}/fal-ai/elevenlabs/requests/job/status"));
     job.response_url = Some(format!("{base}/fal-ai/elevenlabs/requests/job"));
@@ -346,7 +354,7 @@ async fn rejects_credential_in_receipt() {
         json!({"request_id":"job", "status_url":"BASE/dummy-secret", "response_url":"BASE/result"}),
     )]);
     let error = sound(&base)
-        .submit(&SoundRequest::new("rain".into()))
+        .submit(&SoundRequest::new("rain"))
         .await
         .unwrap_err();
     assert_eq!(error.kind(), ErrorKind::AcceptanceUnknown);
@@ -360,7 +368,8 @@ fn job_for(base: &str, id: &str) -> JobReceipt {
         Provider::Fal,
         "fixture".into(),
         JobOperation::Sound,
-    );
+    )
+    .unwrap();
     job.provider_model = "fal-ai/elevenlabs/sound-effects/v2".into();
     job.status_url = Some(format!("{base}/fal-ai/elevenlabs/requests/{id}/status"));
     job.response_url = Some(format!("{base}/fal-ai/elevenlabs/requests/{id}"));
@@ -398,7 +407,7 @@ async fn invalid_acknowledgement_keeps_reconciliation_evidence() {
         "response_url":"BASE/fal-ai/elevenlabs/requests/job-a", "private":"dummy-secret"
     }))]);
     let error = sound(&base)
-        .submit(&SoundRequest::new("rain".into()))
+        .submit(&SoundRequest::new("rain"))
         .await
         .unwrap_err();
     let body = String::from_utf8_lossy(error.response_body().unwrap().bytes());
@@ -514,16 +523,10 @@ async fn acknowledged_response_preserves_wire_and_headers() {
         raw.into(),
     )]);
     let client = sound(&base);
-    let local_error = client
-        .submit(&SoundRequest::new("".into()))
-        .await
-        .unwrap_err();
+    let local_error = client.submit(&SoundRequest::new("")).await.unwrap_err();
     assert_eq!(local_error.kind(), ErrorKind::Validation);
     assert_eq!(calls.try_iter().count(), 0);
-    let error = client
-        .submit(&SoundRequest::new("rain".into()))
-        .await
-        .unwrap_err();
+    let error = client.submit(&SoundRequest::new("rain")).await.unwrap_err();
     assert_eq!(error.kind(), ErrorKind::AcceptanceUnknown);
     assert_eq!(error.operation(), Some("audio submit"));
     assert_eq!(error.http_status(), Some(200));
@@ -549,7 +552,7 @@ async fn invalid_acknowledgement_classification() {
     ] {
         let (base, calls) = serve(vec![reply(body)]);
         let error = music(&base, MusicOptions::default())
-            .submit(&MusicRequest::new("jazz".into()))
+            .submit(&MusicRequest::new("jazz"))
             .await
             .unwrap_err();
         assert_eq!(error.kind(), ErrorKind::AcceptanceUnknown);
@@ -571,17 +574,17 @@ async fn music_webhook_transport() {
     ]);
     let client = music(&base, MusicOptions::default());
     let callback = "https://hooks.example/music?work=a%2Fb&stage=one";
-    let request = MusicRequest::new("jazz".into());
+    let request = MusicRequest::new("jazz");
     let crate::Submission::Queued(job) = client
         .with_provider_header("X-Work", "one")
         .unwrap()
-        .submit(&request.clone().with_webhook_url(callback.into()))
+        .submit(&request.clone().with_webhook_url(callback))
         .await
         .unwrap()
     else {
         panic!("expected queued music")
     };
-    client.submit(&request).await.unwrap();
+    let _ = client.submit(&request).await.unwrap();
     assert!(
         !serde_json::to_string(&job)
             .unwrap()

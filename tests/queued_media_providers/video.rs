@@ -57,7 +57,7 @@ async fn speech_to_video_uses_supplied_recording() {
             VideoTranslator::speech("image_url", "audio_url"),
         )
         .unwrap()
-        .video(&url, VideoOptions::default())
+        .video_with(&url, VideoOptions::default())
         .await
         .unwrap();
     let request = VideoRequest::new(
@@ -77,8 +77,10 @@ async fn speech_to_video_uses_supplied_recording() {
         .unwrap()
         .submit(&request)
         .await
-        .unwrap();
-    assert_eq!(receipt.provider_model, model);
+        .unwrap()
+        .into_receipt()
+        .expect("video is queued");
+    assert_eq!(receipt.provider_model(), model);
     let restored = serde_json::from_slice(&serde_json::to_vec(&receipt).unwrap()).unwrap();
     let resumed = VideoOptions::default().create(&url).await.unwrap();
     assert!(matches!(
@@ -117,7 +119,7 @@ async fn edit_video_and_references_keep_their_roles() {
         )
         .unwrap();
     let request = VideoRequest::new(
-        "Match the lighting".into(),
+        "Match the lighting",
         VideoInput::VideoToVideo {
             video: clip(),
             audio: None,
@@ -147,12 +149,17 @@ async fn edit_video_and_references_keep_their_roles() {
     ] {
         let (base, wires) = serve(vec![reply(ack)]);
         let client = registry
-            .video(&locator(scheme, &base, model), VideoOptions::default())
+            .video_with(&locator(scheme, &base, model), VideoOptions::default())
             .await
             .unwrap();
         client.validate(&restored).unwrap();
-        let receipt = client.submit(&restored).await.unwrap();
-        assert_eq!(receipt.provider_model, model);
+        let receipt = client
+            .submit(&restored)
+            .await
+            .unwrap()
+            .into_receipt()
+            .expect("video is queued");
+        assert_eq!(receipt.provider_model(), model);
         let sent = wires.try_recv().unwrap();
         assert_eq!(
             body(&sent),
@@ -167,8 +174,7 @@ async fn edit_video_and_references_keep_their_roles() {
 #[test]
 fn guidance_is_independent_of_the_primary_media() {
     let request = |input| {
-        VideoRequest::new("Describe".into(), input)
-            .with_reference(VideoReference::Image(photo("guide")))
+        VideoRequest::new("Describe", input).with_reference(VideoReference::Image(photo("guide")))
     };
     let portrait = request(VideoInput::SpeechToVideo {
         image: Some(photo("face")),
@@ -195,7 +201,7 @@ fn guidance_is_independent_of_the_primary_media() {
     );
 
     let edit = VideoRequest::new(
-        "Edit".into(),
+        "Edit",
         VideoInput::VideoToVideo {
             video: VideoData::Base64 {
                 mime_type: "video/mp4".into(),
@@ -226,7 +232,7 @@ fn guidance_is_independent_of_the_primary_media() {
         map(&VideoTranslator::generate().with_audio("audio"), &direct).unwrap(),
         json!({"audio":"data:audio/wav;base64,YWJj"})
     );
-    let guidance = VideoRequest::new("Guide".into(), VideoInput::TextToVideo)
+    let guidance = VideoRequest::new("Guide", VideoInput::TextToVideo)
         .with_reference(VideoReference::Audio(speech()));
     assert_eq!(
         map(
@@ -238,14 +244,14 @@ fn guidance_is_independent_of_the_primary_media() {
     );
 }
 
-/// The original saved representation remains intact, including when the common builder appends.
+/// Saved reference roles and guided prompts both use the same ordered request list.
 #[test]
 fn saved_references_have_one_authoritative_list() {
-    let saved = json!({"prompt":"Look","input":{"type":"reference_to_video","references":[VideoReference::Image(photo("a"))]},"webhook_url":null,"provider_config":null});
+    let saved = json!({"prompt":"Look","input":{"type":"reference_to_video"},"references":[VideoReference::Image(photo("a"))],"webhook_url":null,"provider_config":null});
     let legacy: VideoRequest = serde_json::from_value(saved.clone()).unwrap();
     assert_eq!(serde_json::to_value(&legacy).unwrap(), saved);
     let legacy = legacy.with_reference(VideoReference::Image(photo("b")));
-    let current = VideoRequest::new("Look".into(), VideoInput::TextToVideo)
+    let current = VideoRequest::new("Look", VideoInput::TextToVideo)
         .with_reference(VideoReference::Image(photo("a")))
         .with_reference(VideoReference::Image(photo("b")));
     let mapper = VideoTranslator::references("images");
@@ -253,10 +259,11 @@ fn saved_references_have_one_authoritative_list() {
         map(&mapper, &legacy).unwrap(),
         map(&mapper, &current).unwrap()
     );
-    let mut duplicate = serde_json::to_value(&legacy).unwrap();
-    assert!(duplicate.get("references").is_none());
-    duplicate["references"] = json!([VideoReference::Image(photo("other"))]);
-    let malformed = serde_json::from_value(duplicate).unwrap();
+    let mut saved = serde_json::to_value(&legacy).unwrap();
+    assert!(saved["input"].get("references").is_none());
+    assert_eq!(saved["references"].as_array().unwrap().len(), 2);
+    saved["references"] = json!([]);
+    let malformed = serde_json::from_value(saved).unwrap();
     assert_eq!(
         map(&mapper, &malformed).unwrap_err().kind(),
         ErrorKind::Validation
@@ -267,7 +274,7 @@ fn saved_references_have_one_authoritative_list() {
 #[test]
 fn flat_mappings_fail_closed() {
     let editing = VideoRequest::new(
-        "Edit".into(),
+        "Edit",
         VideoInput::VideoToVideo {
             video: clip(),
             audio: Some(speech()),
@@ -302,7 +309,7 @@ fn flat_mappings_fail_closed() {
         map(&mapper, &mixed).unwrap_err().kind(),
         ErrorKind::UnsupportedCapability
     );
-    let plain = VideoRequest::new("Describe".into(), VideoInput::TextToVideo);
+    let plain = VideoRequest::new("Describe", VideoInput::TextToVideo);
     assert_eq!(
         map(&VideoTranslator::references("images"), &plain)
             .unwrap_err()
@@ -337,14 +344,13 @@ async fn invalid_video_media_never_dispatches() {
             VideoTranslator::edit("clip").with_audio("sound"),
         )
         .unwrap()
-        .video(
+        .video_with(
             &locator("wavespeed", &base, "studio/edit"),
             VideoOptions::default(),
         )
         .await
         .unwrap();
-    let edit =
-        |video, audio| VideoRequest::new("Edit".into(), VideoInput::VideoToVideo { video, audio });
+    let edit = |video, audio| VideoRequest::new("Edit", VideoInput::VideoToVideo { video, audio });
     let invalid = |mime: &str, data: &str| AudioData::Base64 {
         mime_type: mime.into(),
         data: data.into(),
@@ -424,7 +430,7 @@ async fn invalid_video_media_never_dispatches() {
 #[test]
 fn mixed_guidance_preserves_order_when_mapped_to_one_array() {
     let request = VideoRequest::new(
-        "Guide".into(),
+        "Guide",
         VideoInput::ImageToVideo {
             start_image: photo("first"),
             end_image: None,

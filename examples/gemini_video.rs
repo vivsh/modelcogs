@@ -29,7 +29,14 @@ pub async fn configured_client() -> Result<VideoClient, ModelError> {
 pub async fn submit(client: &VideoClient, prompt: String) -> Result<JobReceipt, ModelError> {
     client
         .submit(&VideoRequest::new(prompt, VideoInput::TextToVideo))
-        .await
+        .await?
+        .into_receipt()
+        .ok_or_else(|| {
+            ModelError::new(
+                modelcogs::ErrorKind::InvalidResponse,
+                "expected a queued video",
+            )
+        })
 }
 
 /// Checks a saved operation; returned Google URLs need authenticated, caller-owned downloads.

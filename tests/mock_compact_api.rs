@@ -38,7 +38,7 @@ async fn complete_job_scripts_interleave_with_direct_calls_inside_unordered_grou
     let failure = ModelError::new(ErrorKind::Provider, "scripted terminal failure");
     let scenario = ModelMock::builder()
         .image(IMAGE)
-        .generate_image(portrait)
+        .generate_and_wait(portrait)
         .unordered(|s| {
             s.video(VIDEO)
                 .job("one")
@@ -66,36 +66,41 @@ async fn complete_job_scripts_interleave_with_direct_calls_inside_unordered_grou
 
     let registry = scenario.registry().unwrap();
     let image = registry
-        .image(IMAGE, ImageOptions::default())
+        .image_with(IMAGE, ImageOptions::default())
         .await
         .unwrap();
     let portrait = image
-        .generate_image(&ImageRequest::new("portrait".into()))
+        .generate_and_wait(&ImageRequest::new("portrait"))
         .await
         .unwrap()
         .images
         .remove(0);
     let video = registry
-        .video(VIDEO, VideoOptions::default())
+        .video_with(VIDEO, VideoOptions::default())
         .await
         .unwrap();
     let speech = registry
-        .speech(SPEECH, SpeechOptions::default())
+        .speech_with(SPEECH, SpeechOptions::default())
         .await
         .unwrap();
     let first = VideoRequest::new(
-        "first".into(),
+        "first",
         VideoInput::ImageToVideo {
             start_image: portrait,
             end_image: None,
         },
     );
-    let second = VideoRequest::new("second".into(), VideoInput::TextToVideo);
-    let speech_request = SpeechRequest::new("hello".into());
+    let second = VideoRequest::new("second", VideoInput::TextToVideo);
+    let speech_request = SpeechRequest::new("hello");
     tokio::join!(
         async {
-            let receipt = video.submit(&first).await.unwrap();
-            assert_eq!(receipt.id, "one");
+            let receipt = video
+                .submit(&first)
+                .await
+                .unwrap()
+                .into_receipt()
+                .expect("video is queued");
+            assert_eq!(receipt.id(), "one");
             assert!(matches!(
                 video.poll(&receipt).await.unwrap(),
                 JobStatus::Running { .. }
@@ -114,8 +119,13 @@ async fn complete_job_scripts_interleave_with_direct_calls_inside_unordered_grou
             assert_eq!(output.data, WAV);
         },
         async {
-            let receipt = video.submit(&second).await.unwrap();
-            assert_eq!(receipt.id, "two");
+            let receipt = video
+                .submit(&second)
+                .await
+                .unwrap()
+                .into_receipt()
+                .expect("video is queued");
+            assert_eq!(receipt.id(), "two");
             assert!(
                 matches!(video.with_provider_header("x-request-id", "two").unwrap().poll(&receipt).await.unwrap(), JobStatus::Running { retry_after: Some(hint) } if hint == "1")
             );
@@ -195,8 +205,9 @@ async fn explicit_receipt_and_poll_remain_available_for_recovery_scenarios() {
         Provider::Fal,
         "fixture/music".into(),
         JobOperation::Music { count: None },
-    );
-    fixture.raw_metadata = Some(serde_json::json!({"opaque": "saved"}));
+    )
+    .unwrap();
+    fixture = fixture.with_raw_metadata(Some(serde_json::json!({"opaque": "saved"})));
     let result = Fixture::encoded("audio/wav", WAV).audio().await.unwrap();
     let scenario = ModelMock::builder()
         .music(MUSIC)
@@ -207,27 +218,26 @@ async fn explicit_receipt_and_poll_remain_available_for_recovery_scenarios() {
         .unwrap();
     let registry = scenario.registry().unwrap();
     let music = registry
-        .music(MUSIC, MusicOptions::default())
+        .music_with(MUSIC, MusicOptions::default())
         .await
         .unwrap();
-    let request =
-        MusicRequest::new("score".into()).with_settings(MusicSettings::default().with_count(1));
+    let request = MusicRequest::new("score").with_settings(MusicSettings::default().with_count(1));
     let Submission::Queued(receipt) = music.submit(&request).await.unwrap() else {
         panic!("missing receipt")
     };
     assert_eq!(
-        receipt.raw_metadata,
-        Some(serde_json::json!({"opaque": "saved"}))
+        receipt.raw_metadata(),
+        Some(&serde_json::json!({"opaque": "saved"}))
     );
     assert!(matches!(
-        receipt.operation,
+        receipt.operation(),
         JobOperation::Music { count: Some(1) }
     ));
     let saved = serde_json::to_vec(&receipt).unwrap();
     let restored: JobReceipt = serde_json::from_slice(&saved).unwrap();
     let registry = scenario.registry().unwrap();
     let music = registry
-        .music(MUSIC, MusicOptions::default())
+        .music_with(MUSIC, MusicOptions::default())
         .await
         .unwrap();
     assert!(matches!(
@@ -239,7 +249,7 @@ async fn explicit_receipt_and_poll_remain_available_for_recovery_scenarios() {
 
 #[test]
 fn malformed_jobs_and_streams_have_explicit_diagnostics() {
-    let response = LlmResponse::new(Provider::OpenAi, LlmOutput::Output("done".into()));
+    let response = LlmResponse::new(Provider::OpenAi, LlmOutput::Text("done".into()));
     assert!(ScriptedStream::new([]).is_err());
     assert!(ScriptedStream::cancelled([LlmEvent::Completed { response }]).is_err());
     assert!(

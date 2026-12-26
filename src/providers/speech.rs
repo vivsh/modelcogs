@@ -1,6 +1,6 @@
 //! Shared JSON request and buffered audio decoding for OpenAI-compatible speech endpoints.
 
-use crate::audio::tts::{TtsRequest, TtsResponse};
+use crate::audio::speech::{SpeechRequest, SpeechResponse};
 use crate::audio::voice::{VoiceData, invalid, valid_audio_mime, validate_config};
 use crate::core::error::http;
 use crate::llm::native_defaults;
@@ -16,7 +16,7 @@ pub(super) fn payload(
     mapping: Option<&crate::catalog::NativeSpeechMapping>,
     scope: &str,
     defaults: Option<&Value>,
-    request: &TtsRequest,
+    request: &SpeechRequest,
 ) -> Result<Value, ModelError> {
     validate_config(defaults)?;
     validate_config(request.provider_config.as_ref())?;
@@ -35,7 +35,7 @@ pub(super) fn payload(
 fn apply_inputs(
     provider: Provider,
     mapping: Option<&crate::catalog::NativeSpeechMapping>,
-    request: &TtsRequest,
+    request: &SpeechRequest,
     payload: &mut Value,
 ) -> Result<(), ModelError> {
     if request.text_input()?.trim().is_empty() {
@@ -72,7 +72,7 @@ fn apply_inputs(
 /// Maps a buffered OpenRouter speech request. The backend supplies the target model.
 pub(super) fn openrouter(
     mapping: Option<&crate::catalog::NativeSpeechMapping>,
-    request: &TtsRequest,
+    request: &SpeechRequest,
     fields: &mut crate::registry::InputFields,
 ) -> Result<(), ModelError> {
     let mut payload = Value::Object(fields.take_inputs());
@@ -88,7 +88,7 @@ pub(super) fn validate_translated_input(
     provider: Provider,
     model: &str,
     scope: Option<&str>,
-    request: &TtsRequest,
+    request: &SpeechRequest,
 ) -> Result<(), ModelError> {
     match request.input() {
         crate::audio::speech::SpeechInput::TextToSpeech { text } if text.trim().is_empty() => {
@@ -137,7 +137,7 @@ pub(super) fn validate_buffered(payload: &Value) -> Result<(), ModelError> {
 fn apply_settings(
     provider: &Provider,
     mapping: Option<&crate::catalog::NativeSpeechMapping>,
-    request: &TtsRequest,
+    request: &SpeechRequest,
     payload: &mut Value,
 ) -> Result<(), ModelError> {
     if request.settings().is_empty() {
@@ -166,11 +166,11 @@ pub(super) async fn read_audio(
     provider: Provider,
     api_key: &str,
     format: Option<&str>,
-) -> Result<Submission<TtsResponse>, ModelError> {
+) -> Result<Submission<SpeechResponse>, ModelError> {
     let request_id = http::request_id(&response, &[api_key]);
     let (mime_type, bytes) =
         read_buffered_audio(response, provider.clone(), OPERATION, api_key, format).await?;
-    let mut output = TtsResponse::new(mime_type, bytes).with_provider(provider);
+    let mut output = SpeechResponse::new(mime_type, bytes).with_provider(provider);
     output.provider_request_id = request_id;
     Ok(Submission::Complete(output))
 }

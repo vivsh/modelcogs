@@ -7,8 +7,8 @@ use super::{
 use crate::{
     GenerationMetadata, JobOperation, JobReceipt, JobStatus, ModelError, ModelUrl, Provider,
     audio::{
-        generation::AudioResponse, speech::SpeechResponse, stt::SttResponse, voice::Voice,
-        voice_design::VoiceDesignResponse,
+        generation::AudioResponse, speech::SpeechResponse, transcription::TranscriptionResponse,
+        voice::Voice, voice_design::VoiceDesignResponse,
     },
     images::ImageResponse,
     video::VideoResponse,
@@ -205,7 +205,7 @@ media_job_metadata!(
     VideoResponse,
     AudioResponse,
     SpeechResponse,
-    SttResponse,
+    TranscriptionResponse,
     VoiceDesignResponse
 );
 
@@ -219,12 +219,7 @@ impl QueuedMetadata for Voice {
 fn receipt(target: &str, id: &str, operation: JobOperation) -> Result<JobReceipt, ModelError> {
     let (provider, model) = model_identity(target)?;
     validate_job_id(id)?;
-    Ok(JobReceipt::new(
-        id.into(),
-        provider,
-        model.into(),
-        operation,
-    ))
+    JobReceipt::new(id.into(), provider, model.into(), operation)
 }
 
 pub(super) fn poll_receipt<'a>(input: &'a Input<'a>) -> Option<&'a JobReceipt> {

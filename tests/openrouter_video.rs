@@ -7,7 +7,7 @@ use http::{json as reply, serve};
 use modelcogs::images::ImageData;
 use modelcogs::registry::WebhookBinding;
 use modelcogs::video::{
-    VideoClient, VideoData, VideoInput, VideoJobStatus, VideoOptions, VideoRequest,
+    VideoClient, VideoData, VideoEventStatus, VideoInput, VideoOptions, VideoRequest,
 };
 use modelcogs::{ErrorKind, GenerationMetadata, JobReceipt, JobStatus, Provider, ProviderCost};
 use serde_json::{Value, json};
@@ -82,14 +82,14 @@ async fn restores_openrouter_video_receipt() {
         }"#.to_owned()),
     ]);
     let first = crate::catalog_fixture::registry()
-        .video(
+        .video_with(
             &locator(&base, MODEL),
             VideoOptions::default().with_provider_config(json!({"duration":4,"resolution":"720p"})),
         )
         .await
         .unwrap();
     let request = VideoRequest::new(
-        "A paper boat floats downstream.".into(),
+        "A paper boat floats downstream.",
         VideoInput::ImageToVideo {
             start_image: ImageData::Url {
                 url: "https://media.example/frame.png".into(),
@@ -101,13 +101,15 @@ async fn restores_openrouter_video_receipt() {
         },
     )
     .with_provider_config(json!({"duration":8,"aspect_ratio":"16:9"}))
-    .with_webhook_url("https://app.example/video-callback?source=studio".into());
+    .with_webhook_url("https://app.example/video-callback?source=studio");
     let receipt = first
         .with_provider_header("X-Work", "submit-1")
         .unwrap()
         .submit(&request)
         .await
-        .unwrap();
+        .unwrap()
+        .into_receipt()
+        .expect("video is queued");
     let saved = serde_json::to_vec(&receipt).unwrap();
     drop(first);
     let receipt: JobReceipt = serde_json::from_slice(&saved).unwrap();
@@ -193,9 +195,11 @@ async fn distinguishes_video_check_errors_and_remote_failures() {
     ]);
     let client = client(&base).await;
     let receipt = client
-        .submit(&VideoRequest::new("Ocean.".into(), VideoInput::TextToVideo))
+        .submit(&VideoRequest::new("Ocean.", VideoInput::TextToVideo))
         .await
-        .unwrap();
+        .unwrap()
+        .into_receipt()
+        .expect("video is queued");
     let error = client.poll(&receipt).await.unwrap_err();
     assert_eq!(error.http_status(), Some(503));
     assert_eq!(error.retry_after(), Some("4"));
@@ -265,8 +269,13 @@ async fn submits_native_video_and_returns_authenticated_content_url() {
         },
     )
     .with_provider_config(json!({"duration":6}));
-    let receipt = client.submit(&request).await.unwrap();
-    assert_eq!(receipt.provider_model, selected);
+    let receipt = client
+        .submit(&request)
+        .await
+        .unwrap()
+        .into_receipt()
+        .expect("video is queued");
+    assert_eq!(receipt.provider_model(), selected);
     let JobStatus::Succeeded(video) = client.poll(&receipt).await.unwrap() else {
         panic!("expected completed video");
     };
@@ -302,7 +311,7 @@ async fn rejects_ambiguous_acknowledgements_without_retry() {
         (307, &format!("application/json\r\nLocation: {foreign}/api/v1/videos"), "{}".into()),
     ]);
     let client = client(&base).await;
-    let request = VideoRequest::new("Rain.".into(), VideoInput::TextToVideo);
+    let request = VideoRequest::new("Rain.", VideoInput::TextToVideo);
     for expected in [None, Some(202), Some(307)] {
         let error = client.submit(&request).await.unwrap_err();
         assert_eq!(error.kind(), ErrorKind::AcceptanceUnknown);
@@ -338,11 +347,11 @@ async fn validates_video_requests_receipts_and_result_routes() {
         ),
     ]);
     let client = client(&base).await;
-    let request = VideoRequest::new("Rain.".into(), VideoInput::TextToVideo);
+    let request = VideoRequest::new("Rain.", VideoInput::TextToVideo);
     for bad in [
         request
             .clone()
-            .with_webhook_url("http://app.example/insecure".into()),
+            .with_webhook_url("http://app.example/insecure"),
         request
             .clone()
             .with_provider_config(json!({"callback_url":"https://app.example/callback"})),
@@ -361,15 +370,21 @@ async fn validates_video_requests_receipts_and_result_routes() {
             ErrorKind::Validation
         );
     }
-    let receipt = client.submit(&request).await.unwrap();
+    let receipt = client
+        .submit(&request)
+        .await
+        .unwrap()
+        .into_receipt()
+        .expect("video is queued");
     let mut altered = receipt.clone();
-    altered.status_url = Some(format!("{foreign}/api/v1/videos/job-1"));
+    altered = altered.with_status_url(Some(format!("{foreign}/api/v1/videos/job-1")));
     assert_eq!(
         client.poll(&altered).await.unwrap_err().kind(),
         ErrorKind::Validation
     );
-    altered = receipt.clone();
-    altered.id = "../job-1".into();
+    let mut saved = serde_json::to_value(&receipt).unwrap();
+    saved["id"] = "../job-1".into();
+    let altered: JobReceipt = serde_json::from_value(saved).unwrap();
     assert_eq!(
         client.poll(&altered).await.unwrap_err().kind(),
         ErrorKind::Validation
@@ -431,7 +446,7 @@ async fn verifies_and_parses_signed_video_webhooks() {
         )
         .unwrap();
     let client = registry
-        .video(
+        .video_with(
             &locator("https://openrouter.ai", MODEL),
             VideoOptions::default()
                 .with_provider_config(json!({"webhook_signing_secret_env":SECRET_ENV})),
@@ -457,7 +472,7 @@ async fn verifies_and_parses_signed_video_webhooks() {
         .await
         .unwrap();
     assert_eq!(event.job_id, "job-1");
-    let VideoJobStatus::Succeeded { response } = event.status else {
+    let VideoEventStatus::Succeeded { response } = event.status else {
         panic!("expected completed webhook");
     };
     assert_eq!(response.videos.len(), 1);
@@ -471,7 +486,7 @@ async fn verifies_and_parses_signed_video_webhooks() {
         .await
         .unwrap();
     assert!(
-        matches!(event.status, VideoJobStatus::Failed { message, .. } if !message.contains(KEY))
+        matches!(event.status, VideoEventStatus::Failed { message, .. } if !message.contains(KEY))
     );
     assert_eq!(
         client

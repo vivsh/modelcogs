@@ -243,10 +243,8 @@ impl VideoTranslator {
     ) -> Result<(), ModelError> {
         let validate = fields.validation_only();
         match (&self.source, request.input()) {
-            (Source::Prompt, VideoInput::TextToVideo | VideoInput::ReferenceToVideo { .. }) => {
-                Ok(())
-            }
-            (Source::References, VideoInput::TextToVideo | VideoInput::ReferenceToVideo { .. })
+            (Source::Prompt, VideoInput::TextToVideo | VideoInput::ReferenceToVideo) => Ok(()),
+            (Source::References, VideoInput::TextToVideo | VideoInput::ReferenceToVideo)
                 if !request.references().is_empty() =>
             {
                 Ok(())
@@ -489,7 +487,7 @@ impl Translator<VideoRequest> for VideoTranslator {
                 .ok_or_else(|| unsupported("translator does not support duration"))?
                 .write(output, f64::from(seconds), true)?;
         }
-        if let Some(canvas) = settings.canvas() {
+        if let Some(canvas) = settings.geometry() {
             self.canvas.write(output, canvas)?;
         }
         if let Some(resolution) = settings.resolution() {

@@ -56,7 +56,10 @@ async fn streams_before_completion_and_preserves_final_response() {
             .with_max_output_tokens(10),
     );
     let messages = vec![Message::user("hello").with_key("PRIVATE-KEY")];
-    let mut stream = client.execute_stream(&messages).await.unwrap();
+    let mut stream = client
+        .stream(&messages, &::http::HeaderMap::new())
+        .await
+        .unwrap();
     drop(messages);
     let first = tokio::time::timeout(Duration::from_millis(300), stream.next())
         .await
@@ -72,7 +75,7 @@ async fn streams_before_completion_and_preserves_final_response() {
     };
     let expected = map_response(events.last().unwrap()["response"].clone(), false).unwrap();
     crate::providers::tests::http::assert_response_eq(&response, &expected);
-    assert!(matches!(response.output, LlmOutput::Output(value) if value == "Hello🙂"));
+    assert!(matches!(response.output, LlmOutput::Text(value) if value == "Hello🙂"));
     assert_eq!(response.provider_model.as_deref(), Some("echoed-model"));
     assert_eq!(response.usage.unwrap().output, Some(3));
     assert!(stream.next().await.is_none());
@@ -134,7 +137,7 @@ async fn streams_parallel_tool_calls_and_validated_completion() {
         crate::providers::tests::http::serve_content(200, "text/event-stream", body);
     let client = client(base, LlmOptions::default());
     let mut stream = client
-        .execute_stream(&[Message::user("tools")])
+        .stream(&[Message::user("tools")], &::http::HeaderMap::new())
         .await
         .unwrap();
     let mut args = [String::new(), String::new()];
@@ -176,7 +179,7 @@ async fn rejects_eof_and_transport_interruption() {
         );
         let client = client(base, LlmOptions::default());
         let mut stream = client
-            .execute_stream(&[Message::user("hello")])
+            .stream(&[Message::user("hello")], &::http::HeaderMap::new())
             .await
             .unwrap();
         assert!(matches!(
@@ -213,7 +216,7 @@ async fn output_limit_precedes_json_parsing() {
         LlmOptions::default().with_output_schema(json!({"type":"object"})),
     );
     let mut stream = client
-        .execute_stream(&[Message::user("hello")])
+        .stream(&[Message::user("hello")], &::http::HeaderMap::new())
         .await
         .unwrap();
     let error = stream.next().await.unwrap().err().unwrap();
@@ -233,7 +236,7 @@ async fn rejects_changed_terminal_answer() {
     );
     let client = client(base, LlmOptions::default());
     let mut stream = client
-        .execute_stream(&[Message::user("hello")])
+        .stream(&[Message::user("hello")], &::http::HeaderMap::new())
         .await
         .unwrap();
     stream.next().await.unwrap().unwrap();
@@ -254,7 +257,7 @@ async fn startup_rejection_preserves_http_details() {
     );
     let client = client(base, LlmOptions::default());
     let error = client
-        .execute_stream(&[Message::user("hello")])
+        .stream(&[Message::user("hello")], &::http::HeaderMap::new())
         .await
         .err()
         .unwrap();
@@ -275,7 +278,7 @@ async fn dropping_stream_releases_connection() {
     let (base, disconnected) = crate::providers::tests::http::serve_until_disconnect(body);
     let client = client(base, LlmOptions::default());
     let mut stream = client
-        .execute_stream(&[Message::user("hello")])
+        .stream(&[Message::user("hello")], &::http::HeaderMap::new())
         .await
         .unwrap();
     stream.next().await.unwrap().unwrap();
@@ -366,7 +369,7 @@ async fn rejects_reserved_stream_controls_before_io() {
         let options = LlmOptions::default().with_provider_config(json!({key:false}));
         let client = client("http://127.0.0.1:1".into(), options);
         let error = client
-            .execute_stream(&[Message::user("hello")])
+            .stream(&[Message::user("hello")], &::http::HeaderMap::new())
             .await
             .err()
             .unwrap();
@@ -382,7 +385,7 @@ async fn eof_frame_error_preserves_complete_body() {
         crate::providers::tests::http::serve_content(200, "text/event-stream", body.clone());
     let client = client(base, LlmOptions::default());
     let mut stream = client
-        .execute_stream(&[Message::user("hello")])
+        .stream(&[Message::user("hello")], &::http::HeaderMap::new())
         .await
         .unwrap();
     let error = stream.next().await.unwrap().err().unwrap();

@@ -124,9 +124,7 @@ fn validate_operation(
     let references = request.standalone_references().map_err(media_error)?;
     if matches!(
         request.input,
-        VideoInput::TextToVideo
-            | VideoInput::ImageToVideo { .. }
-            | VideoInput::ReferenceToVideo { .. }
+        VideoInput::TextToVideo | VideoInput::ImageToVideo { .. } | VideoInput::ReferenceToVideo
     ) {
         if request.prompt.trim().is_empty() {
             return Err(invalid("typed T2V/I2V requires a nonblank prompt"));
@@ -205,7 +203,7 @@ fn apply_media(
                 video_media::image,
             )?;
         }
-        VideoInput::TextToVideo | VideoInput::ReferenceToVideo { .. }
+        VideoInput::TextToVideo | VideoInput::ReferenceToVideo
             if !request.references().is_empty() =>
         {
             let mapping = profile

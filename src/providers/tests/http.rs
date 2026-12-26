@@ -107,7 +107,8 @@ pub(in crate::providers) fn assert_response_eq(
 ) {
     use crate::llm::LlmOutput;
     let output = |response: &crate::llm::LlmResponse| match &response.output {
-        LlmOutput::Output(value) => serde_json::json!({"output":value}),
+        LlmOutput::Text(value) => serde_json::json!({"text_output":value}),
+        LlmOutput::Json(value) => serde_json::json!({"json_output":value}),
         LlmOutput::ToolCalls { text, calls } => serde_json::json!({"text":text, "calls":calls}),
     };
     assert_eq!(output(actual), output(expected));

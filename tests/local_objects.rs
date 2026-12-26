@@ -58,7 +58,7 @@ async fn registry_mock_dispatches_a_borrowed_request_and_feeds_the_tracker() {
         .with_object_detection_factory(Provider::External("fixture".into()), MockObjects)
         .unwrap();
     let detector = registry
-        .object_detection(
+        .object_detection_with(
             "fixture:///coco",
             ObjectDetectionOptions::default().with_model_file("fixture.onnx"),
         )

@@ -1,6 +1,7 @@
 use super::loading;
 use crate::embeddings::{
-    EmbedRequest, EmbedResponse, EmbeddingBackend, EmbeddingClient, EmbeddingOptions, contract,
+    EmbeddingBackend, EmbeddingClient, EmbeddingOptions, EmbeddingRequest, EmbeddingResponse,
+    contract,
 };
 use crate::{ErrorKind, ModelError, ModelUrl, Provider};
 use fastembed::{EmbeddingModel, TextEmbedding};
@@ -49,7 +50,11 @@ pub(super) async fn create(
 }
 
 impl EmbeddingBackend for FastEmbedBackend {
-    async fn embed(&self, request: &EmbedRequest) -> Result<EmbedResponse, ModelError> {
+    async fn embed(
+        &self,
+        request: &EmbeddingRequest,
+        _headers: &http::HeaderMap,
+    ) -> Result<EmbeddingResponse, ModelError> {
         runtime()?;
         let input = prepare(&self.model, request, self.translator.as_deref())?;
         let truncate = request.truncate.unwrap_or(false);
@@ -89,7 +94,7 @@ impl EmbeddingBackend for FastEmbedBackend {
 /// Uses upstream model metadata and only the explicitly supported BGE retrieval convention.
 fn prepare(
     model: &EmbeddingModel,
-    request: &EmbedRequest,
+    request: &EmbeddingRequest,
     translator: Option<&crate::embeddings::EmbeddingTranslator>,
 ) -> Result<Vec<String>, ModelError> {
     contract::validate(request)?;

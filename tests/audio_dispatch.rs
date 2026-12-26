@@ -5,8 +5,11 @@ mod generation;
 use http::HeaderMap;
 use modelcogs::{
     ErrorBody, ErrorKind, JobOperation, JobReceipt, JobStatus, ModelError, Provider, Submission,
-    audio::stt::{SttBackend, SttClient, SttRequest, SttResponse, SttSettings},
-    audio::tts::{TtsBackend, TtsClient, TtsRequest, TtsResponse, TtsSettings},
+    audio::speech::{SpeechBackend, SpeechClient, SpeechRequest, SpeechResponse, SpeechSettings},
+    audio::transcription::{
+        TranscriptionBackend, TranscriptionClient, TranscriptionRequest, TranscriptionResponse,
+        TranscriptionSettings,
+    },
 };
 use std::sync::{
     Arc,
@@ -26,9 +29,9 @@ struct Calls {
 
 struct Speech(Arc<Calls>);
 
-fn fixture() -> (TtsClient, Arc<Calls>) {
+fn fixture() -> (SpeechClient, Arc<Calls>) {
     let counts = Arc::new(Calls::default());
-    (TtsClient::from_backend(Speech(counts.clone())), counts)
+    (SpeechClient::from_backend(Speech(counts.clone())), counts)
 }
 
 fn receipt(id: &str) -> JobReceipt {
@@ -38,10 +41,11 @@ fn receipt(id: &str) -> JobReceipt {
         "voice".into(),
         JobOperation::Speech,
     )
+    .unwrap()
 }
 
-fn response(value: &str) -> TtsResponse {
-    TtsResponse::new("audio/wav".into(), value.as_bytes().to_vec())
+fn response(value: &str) -> SpeechResponse {
+    SpeechResponse::new("audio/wav".into(), value.as_bytes().to_vec())
 }
 
 /// Inject an echo into the message, binary response and nested cause to exercise redaction.
@@ -58,13 +62,13 @@ fn echoed_error(value: &str) -> ModelError {
         ))
 }
 
-impl TtsBackend for Speech {
+impl SpeechBackend for Speech {
     fn supports_webhook_url(&self) -> bool {
         self.0.webhook.fetch_add(1, Relaxed);
         true
     }
 
-    fn validate(&self, request: &TtsRequest) -> Result<(), ModelError> {
+    fn validate(&self, request: &SpeechRequest) -> Result<(), ModelError> {
         self.0.validate.fetch_add(1, Relaxed);
         if request.text_input().unwrap() == "reject" {
             return Err(ModelError::new(
@@ -76,67 +80,80 @@ impl TtsBackend for Speech {
     }
 
     // Count construction separately so creating and dropping the wrong future is observable.
+
+    /// Yield with borrowed headers so overlapping submissions can detect a leaked value.
+    fn supports_submit_headers(&self) -> bool {
+        true
+    }
+
     fn submit(
         &self,
-        request: &TtsRequest,
-    ) -> impl Future<Output = Result<Submission<TtsResponse>, ModelError>> + Send {
-        self.0.submit.fetch_add(1, Relaxed);
+        request: &SpeechRequest,
+        headers: &HeaderMap,
+    ) -> impl Future<Output = Result<Submission<SpeechResponse>, ModelError>> + Send {
+        if headers.is_empty() {
+            self.0.submit.fetch_add(1, Relaxed);
+        } else {
+            self.0.submit_headers.fetch_add(1, Relaxed);
+        }
         async move {
-            self.0.executed.fetch_add(1, Relaxed);
-            Ok(Submission::Complete(response(
-                request.text_input().unwrap(),
-            )))
+            if headers.is_empty() {
+                {
+                    self.0.executed.fetch_add(1, Relaxed);
+                    Ok(Submission::Complete(response(
+                        request.text_input().unwrap(),
+                    )))
+                }
+            } else {
+                {
+                    self.0.executed.fetch_add(1, Relaxed);
+                    tokio::task::yield_now().await;
+                    assert!(headers["x-work"].is_sensitive());
+                    let work = headers["x-work"].to_str().unwrap();
+                    if request.text_input().unwrap() == "fail" {
+                        return Err(echoed_error(work));
+                    }
+                    assert_eq!(work, request.text_input().unwrap());
+                    Ok(Submission::Queued(receipt("job-7")))
+                }
+            }
         }
     }
 
-    /// Yield with borrowed headers so overlapping submissions can detect a leaked value.
-    fn submit_with_headers(
-        &self,
-        request: &TtsRequest,
-        headers: &HeaderMap,
-    ) -> impl Future<Output = Result<Submission<TtsResponse>, ModelError>> + Send {
-        self.0.submit_headers.fetch_add(1, Relaxed);
-        async move {
-            self.0.executed.fetch_add(1, Relaxed);
-            tokio::task::yield_now().await;
-            assert!(headers["x-work"].is_sensitive());
-            let work = headers["x-work"].to_str().unwrap();
-            if request.text_input().unwrap() == "fail" {
-                return Err(echoed_error(work));
-            }
-            assert_eq!(work, request.text_input().unwrap());
-            Ok(Submission::Queued(receipt("job-7")))
-        }
+    /// Provide a pending observation, a failed read or a confirmed failure without resubmitting.
+    fn supports_poll_headers(&self) -> bool {
+        true
     }
 
     fn poll(
         &self,
         job: &JobReceipt,
-    ) -> impl Future<Output = Result<JobStatus<TtsResponse>, ModelError>> + Send {
-        self.0.poll.fetch_add(1, Relaxed);
-        async move {
-            self.0.executed.fetch_add(1, Relaxed);
-            Ok(JobStatus::Succeeded(response(&job.id)))
-        }
-    }
-
-    /// Provide a pending observation, a failed read or a confirmed failure without resubmitting.
-    fn poll_with_headers(
-        &self,
-        job: &JobReceipt,
         headers: &HeaderMap,
-    ) -> impl Future<Output = Result<JobStatus<TtsResponse>, ModelError>> + Send {
-        self.0.poll_headers.fetch_add(1, Relaxed);
+    ) -> impl Future<Output = Result<JobStatus<SpeechResponse>, ModelError>> + Send {
+        if headers.is_empty() {
+            self.0.poll.fetch_add(1, Relaxed);
+        } else {
+            self.0.poll_headers.fetch_add(1, Relaxed);
+        }
         async move {
-            self.0.executed.fetch_add(1, Relaxed);
-            let work = headers["x-work"].to_str().unwrap();
-            match job.id.as_str() {
-                "read-error" => Err(echoed_error(work)),
-                "failed" => Ok(JobStatus::Failed(echoed_error(work))),
-                _ => Ok(JobStatus::Queued {
-                    queue_position: Some(4),
-                    retry_after: Some(format!("wait {work}")),
-                }),
+            if headers.is_empty() {
+                {
+                    self.0.executed.fetch_add(1, Relaxed);
+                    Ok(JobStatus::Succeeded(response(job.id())))
+                }
+            } else {
+                {
+                    self.0.executed.fetch_add(1, Relaxed);
+                    let work = headers["x-work"].to_str().unwrap();
+                    match job.id() {
+                        "read-error" => Err(echoed_error(work)),
+                        "failed" => Ok(JobStatus::Failed(echoed_error(work))),
+                        _ => Ok(JobStatus::Queued {
+                            queue_position: Some(4),
+                            retry_after: Some(format!("wait {work}")),
+                        }),
+                    }
+                }
             }
         }
     }
@@ -146,7 +163,7 @@ impl TtsBackend for Speech {
 #[tokio::test]
 async fn plain_calls_are_lazy_and_dispatch_exactly_once() {
     let (client, calls) = fixture();
-    let request = TtsRequest::new("hello".into());
+    let request = SpeechRequest::new("hello");
     let job = receipt("restored");
     drop(client.submit(&request));
     drop(
@@ -162,8 +179,12 @@ async fn plain_calls_are_lazy_and_dispatch_exactly_once() {
         panic!("expected direct speech");
     };
     assert_eq!(result.data, b"hello");
-    let _ = TtsBackend::submit(&client, &request).await.unwrap();
-    let _ = TtsBackend::poll(&client, &job).await.unwrap();
+    let _ = SpeechBackend::submit(&client, &request, &::http::HeaderMap::new())
+        .await
+        .unwrap();
+    let _ = SpeechBackend::poll(&client, &job, &::http::HeaderMap::new())
+        .await
+        .unwrap();
     assert_eq!(calls.webhook.load(Relaxed), 0);
     assert_eq!(calls.validate.load(Relaxed), 3);
     assert_eq!(calls.submit.load(Relaxed), 2);
@@ -177,13 +198,11 @@ async fn plain_calls_are_lazy_and_dispatch_exactly_once() {
 #[tokio::test]
 async fn preflight_errors_never_construct_a_submission_future() {
     let (client, calls) = fixture();
-    let request = TtsRequest::new("reject".into());
+    let request = SpeechRequest::new("reject");
     let bad_speed = request
         .clone()
-        .with_settings(TtsSettings::default().with_speed(0.0));
-    let invalid = bad_speed
-        .clone()
-        .with_webhook_url("http://invalid.example".into());
+        .with_settings(SpeechSettings::default().with_speed(0.0));
+    let invalid = bad_speed.clone().with_webhook_url("http://invalid.example");
     let error = client.submit(&invalid).await.unwrap_err();
     assert!(error.message().contains("webhook_url"));
     let error = client
@@ -194,8 +213,10 @@ async fn preflight_errors_never_construct_a_submission_future() {
         .unwrap_err();
     assert!(error.message().contains("speech speed"));
     assert_eq!(calls.validate.load(Relaxed), 0);
-    let valid = request.with_webhook_url("https://callback.example/job".into());
-    let error = TtsBackend::submit(&client, &valid).await.unwrap_err();
+    let valid = request.with_webhook_url("https://callback.example/job");
+    let error = SpeechBackend::submit(&client, &valid, &HeaderMap::new())
+        .await
+        .unwrap_err();
     assert_eq!(error.message(), "backend rejected input");
     assert_eq!(calls.webhook.load(Relaxed), 2);
     assert_eq!(calls.validate.load(Relaxed), 1);
@@ -207,14 +228,14 @@ async fn preflight_errors_never_construct_a_submission_future() {
 #[tokio::test]
 async fn annotated_calls_are_isolated_and_receipts_survive_reopening() {
     let (client, calls) = fixture();
-    let first = TtsRequest::new("first".into());
-    let second = TtsRequest::new("second".into());
+    let first = SpeechRequest::new("first");
+    let second = SpeechRequest::new("second");
     let call = client.with_provider_header("X-Work", "first").unwrap();
     let mut headers = HeaderMap::new();
     headers.insert("x-work", "second".parse().unwrap());
     let (a, b) = tokio::join!(
         call.submit(&first),
-        TtsBackend::submit_with_headers(&client, &second, &headers)
+        SpeechBackend::submit(&client, &second, &headers)
     );
     let Submission::Queued(job) = a.unwrap() else {
         panic!("expected a receipt")
@@ -230,7 +251,7 @@ async fn annotated_calls_are_isolated_and_receipts_survive_reopening() {
 
     let (restored, reads) = fixture();
     let job = serde_json::from_str(&saved).unwrap();
-    let status = TtsBackend::poll_with_headers(&restored, &job, &headers)
+    let status = SpeechBackend::poll(&restored, &job, &headers)
         .await
         .unwrap();
     let JobStatus::Queued {
@@ -264,7 +285,7 @@ async fn annotated_errors_and_failed_jobs_preserve_sanitized_evidence() {
             .unwrap()
     };
     let submission = call()
-        .submit(&TtsRequest::new("fail".into()))
+        .submit(&SpeechRequest::new("fail"))
         .await
         .unwrap_err();
     let read = call().poll(&receipt("read-error")).await.unwrap_err();
@@ -291,7 +312,7 @@ async fn annotated_errors_and_failed_jobs_preserve_sanitized_evidence() {
 #[tokio::test]
 async fn invalid_headers_fail_before_validation_or_dispatch() {
     let (client, calls) = fixture();
-    let request = TtsRequest::new("hello".into());
+    let request = SpeechRequest::new("hello");
     for name in ["Authorization", "x-work"] {
         let call = client.with_provider_header("X-Work", "first").unwrap();
         assert_eq!(
@@ -303,11 +324,11 @@ async fn invalid_headers_fail_before_validation_or_dispatch() {
         let mut headers = HeaderMap::new();
         headers.insert("X-Work", "first".parse().unwrap());
         headers.append(name, "second".parse().unwrap());
-        let error = TtsBackend::submit_with_headers(&client, &request, &headers)
+        let error = SpeechBackend::submit(&client, &request, &headers)
             .await
             .unwrap_err();
         assert_eq!(error.kind(), ErrorKind::Validation);
-        let error = TtsBackend::poll_with_headers(&client, &receipt("job"), &headers)
+        let error = SpeechBackend::poll(&client, &receipt("job"), &headers)
             .await
             .unwrap_err();
         assert_eq!(error.kind(), ErrorKind::Validation);
@@ -321,13 +342,17 @@ async fn invalid_headers_fail_before_validation_or_dispatch() {
 #[tokio::test]
 async fn minimal_backend_requires_explicit_opt_in() {
     struct Direct;
-    impl TtsBackend for Direct {
-        async fn submit(&self, _: &TtsRequest) -> Result<Submission<TtsResponse>, ModelError> {
+    impl SpeechBackend for Direct {
+        async fn submit(
+            &self,
+            _: &SpeechRequest,
+            _headers: &::http::HeaderMap,
+        ) -> Result<Submission<SpeechResponse>, ModelError> {
             panic!("an unsupported operation must never reach plain submission")
         }
     }
-    let client = TtsClient::from_backend(Direct);
-    let request = TtsRequest::new("hello".into());
+    let client = SpeechClient::from_backend(Direct);
+    let request = SpeechRequest::new("hello");
     let call = || client.with_provider_header("X-Work", "private").unwrap();
     let job = receipt("job");
     for error in [
@@ -338,12 +363,12 @@ async fn minimal_backend_requires_explicit_opt_in() {
             .submit(
                 &request
                     .clone()
-                    .with_settings(TtsSettings::default().with_speed(1.2)),
+                    .with_settings(SpeechSettings::default().with_speed(1.2)),
             )
             .await
             .unwrap_err(),
         client
-            .submit(&request.with_webhook_url("https://callback.example".into()))
+            .submit(&request.with_webhook_url("https://callback.example"))
             .await
             .unwrap_err(),
     ] {
@@ -351,24 +376,30 @@ async fn minimal_backend_requires_explicit_opt_in() {
     }
 }
 
-fn transcription_fixture() -> (SttClient, Arc<Calls>) {
+fn transcription_fixture() -> (TranscriptionClient, Arc<Calls>) {
     let counts = Arc::new(Calls::default());
-    (SttClient::from_backend(Speech(counts.clone())), counts)
+    (
+        TranscriptionClient::from_backend(Speech(counts.clone())),
+        counts,
+    )
 }
 
-fn recording(language: &str) -> SttRequest {
-    SttRequest::new("audio/wav".into(), b"recording".to_vec())
-        .with_settings(SttSettings::default().with_language(language))
+fn recording(language: &str) -> TranscriptionRequest {
+    TranscriptionRequest::new(modelcogs::audio::generation::AudioData::Bytes {
+        mime_type: "audio/wav".into(),
+        data: b"recording".to_vec(),
+    })
+    .with_settings(TranscriptionSettings::default().with_language(language))
 }
 
-impl SttBackend for Speech {
+impl TranscriptionBackend for Speech {
     fn supports_webhook_url(&self) -> bool {
         self.0.webhook.fetch_add(1, Relaxed);
         true
     }
 
     /// Accept a syntactically valid language only when this model recognizes it.
-    fn validate(&self, request: &SttRequest) -> Result<(), ModelError> {
+    fn validate(&self, request: &TranscriptionRequest) -> Result<(), ModelError> {
         self.0.validate.fetch_add(1, Relaxed);
         if request.settings().language() != Some("hi") {
             return Err(ModelError::new(
@@ -379,74 +410,87 @@ impl SttBackend for Speech {
         Ok(())
     }
 
-    /// Return an empty transcript with evidence from the borrowed recording.
+    /// Capture a callback and headers only for the queued operation.
+    fn supports_submit_headers(&self) -> bool {
+        true
+    }
+
     fn submit(
         &self,
-        request: &SttRequest,
-    ) -> impl Future<Output = Result<Submission<SttResponse>, ModelError>> + Send {
-        self.0.submit.fetch_add(1, Relaxed);
-        async move {
-            self.0.executed.fetch_add(1, Relaxed);
-            assert_eq!(
-                request.audio().inline_bytes().unwrap().1.as_ref(),
-                b"recording"
-            );
-            let response = SttResponse::new(String::new()).with_raw_metadata(
-                serde_json::json!({"mime": request.audio().inline_bytes().unwrap().0}),
-            );
-            Ok(Submission::Complete(response))
-        }
-    }
-
-    /// Capture a callback and headers only for the queued operation.
-    fn submit_with_headers(
-        &self,
-        request: &SttRequest,
+        request: &TranscriptionRequest,
         headers: &HeaderMap,
-    ) -> impl Future<Output = Result<Submission<SttResponse>, ModelError>> + Send {
-        self.0.submit_headers.fetch_add(1, Relaxed);
-        async move {
-            self.0.executed.fetch_add(1, Relaxed);
-            assert_eq!(
-                request.webhook_url.as_deref(),
-                Some("https://callback.example/stt")
-            );
-            assert_eq!(headers["x-work"], "submit-secret");
-            assert!(headers["x-work"].is_sensitive());
-            Ok(Submission::Queued(JobReceipt::new(
-                "stt-1".into(),
-                Provider::External("studio".into()),
-                "recognizer".into(),
-                JobOperation::Transcription,
-            )))
+    ) -> impl Future<Output = Result<Submission<TranscriptionResponse>, ModelError>> + Send {
+        if headers.is_empty() {
+            self.0.submit.fetch_add(1, Relaxed);
+        } else {
+            self.0.submit_headers.fetch_add(1, Relaxed);
         }
-    }
-
-    /// A later plain read can still succeed after an annotated read failed.
-    fn poll(
-        &self,
-        job: &JobReceipt,
-    ) -> impl Future<Output = Result<JobStatus<SttResponse>, ModelError>> + Send {
-        self.0.poll.fetch_add(1, Relaxed);
         async move {
-            self.0.executed.fetch_add(1, Relaxed);
-            assert!(matches!(job.operation, JobOperation::Transcription));
-            Ok(JobStatus::Succeeded(SttResponse::new("नमस्ते".into())))
+            if headers.is_empty() {
+                {
+                    self.0.executed.fetch_add(1, Relaxed);
+                    assert_eq!(
+                        request.audio().inline_bytes().unwrap().1.as_ref(),
+                        b"recording"
+                    );
+                    let response = TranscriptionResponse::new(String::new()).with_raw_metadata(
+                        serde_json::json!({"mime": request.audio().inline_bytes().unwrap().0}),
+                    );
+                    Ok(Submission::Complete(response))
+                }
+            } else {
+                {
+                    self.0.executed.fetch_add(1, Relaxed);
+                    assert_eq!(
+                        request.webhook_url.as_deref(),
+                        Some("https://callback.example/stt")
+                    );
+                    assert_eq!(headers["x-work"], "submit-secret");
+                    assert!(headers["x-work"].is_sensitive());
+                    Ok(Submission::Queued(
+                        JobReceipt::new(
+                            "stt-1".into(),
+                            Provider::External("studio".into()),
+                            "recognizer".into(),
+                            JobOperation::Transcription,
+                        )
+                        .unwrap(),
+                    ))
+                }
+            }
         }
     }
 
     /// Echo a read-specific header to exercise the transcription error path.
-    fn poll_with_headers(
+    fn supports_poll_headers(&self) -> bool {
+        true
+    }
+
+    fn poll(
         &self,
         job: &JobReceipt,
         headers: &HeaderMap,
-    ) -> impl Future<Output = Result<JobStatus<SttResponse>, ModelError>> + Send {
-        self.0.poll_headers.fetch_add(1, Relaxed);
+    ) -> impl Future<Output = Result<JobStatus<TranscriptionResponse>, ModelError>> + Send {
+        if headers.is_empty() {
+            self.0.poll.fetch_add(1, Relaxed);
+        } else {
+            self.0.poll_headers.fetch_add(1, Relaxed);
+        }
         async move {
-            self.0.executed.fetch_add(1, Relaxed);
-            assert_eq!(job.id, "stt-1");
-            assert_eq!(headers["x-work"], "poll-secret");
-            Err(echoed_error(headers["x-work"].to_str().unwrap()))
+            if headers.is_empty() {
+                {
+                    self.0.executed.fetch_add(1, Relaxed);
+                    assert!(matches!(job.operation(), JobOperation::Transcription));
+                    Ok(JobStatus::Succeeded(TranscriptionResponse::new("नमस्ते")))
+                }
+            } else {
+                {
+                    self.0.executed.fetch_add(1, Relaxed);
+                    assert_eq!(job.id(), "stt-1");
+                    assert_eq!(headers["x-work"], "poll-secret");
+                    Err(echoed_error(headers["x-work"].to_str().unwrap()))
+                }
+            }
         }
     }
 }
@@ -455,8 +499,8 @@ impl SttBackend for Speech {
 #[tokio::test]
 async fn transcription_preflight_preserves_error_order_without_dispatch() {
     let (client, calls) = transcription_fixture();
-    let invalid = recording("HI").with_webhook_url("http://invalid.example".into());
-    let mut request: SttRequest =
+    let invalid = recording("HI").with_webhook_url("http://invalid.example");
+    let mut request: TranscriptionRequest =
         serde_json::from_value(serde_json::to_value(invalid).unwrap()).unwrap();
     let error = client.validate(&request).unwrap_err();
     assert_eq!(error.kind(), ErrorKind::Validation);
@@ -476,7 +520,7 @@ async fn transcription_preflight_preserves_error_order_without_dispatch() {
     assert_eq!(error.kind(), ErrorKind::Validation);
     assert!(error.message().contains("input language"));
     assert_eq!(calls.validate.load(Relaxed), 0);
-    let error = SttBackend::submit(&client, &recording("eng"))
+    let error = TranscriptionBackend::submit(&client, &recording("eng"), &HeaderMap::new())
         .await
         .unwrap_err();
     assert_eq!(error.kind(), ErrorKind::UnsupportedCapability);
@@ -493,7 +537,11 @@ async fn transcription_plain_submit_is_lazy_and_preserves_metadata() {
     let (client, calls) = transcription_fixture();
     let request = recording("hi");
     drop(client.submit(&request));
-    let Submission::Complete(result) = SttBackend::submit(&client, &request).await.unwrap() else {
+    let Submission::Complete(result) =
+        TranscriptionBackend::submit(&client, &request, &HeaderMap::new())
+            .await
+            .unwrap()
+    else {
         panic!("expected direct transcription");
     };
     assert!(result.text.is_empty());
@@ -509,10 +557,10 @@ async fn transcription_plain_submit_is_lazy_and_preserves_metadata() {
 #[tokio::test]
 async fn transcription_reopens_receipts_without_reusing_headers() {
     let (client, calls) = transcription_fixture();
-    let request = recording("hi").with_webhook_url("https://callback.example/stt".into());
+    let request = recording("hi").with_webhook_url("https://callback.example/stt");
     let mut headers = HeaderMap::new();
     headers.insert("x-work", "submit-secret".parse().unwrap());
-    let Submission::Queued(job) = SttBackend::submit_with_headers(&client, &request, &headers)
+    let Submission::Queued(job) = TranscriptionBackend::submit(&client, &request, &headers)
         .await
         .unwrap()
     else {
@@ -538,7 +586,11 @@ async fn transcription_reopens_receipts_without_reusing_headers() {
     assert_eq!(error.message(), "rejected [REDACTED]");
     assert_eq!(error.source().unwrap().message(), "cause [REDACTED]");
     assert_eq!(error.http_status(), Some(422));
-    let JobStatus::Succeeded(response) = SttBackend::poll(&restored, &job).await.unwrap() else {
+    let JobStatus::Succeeded(response) =
+        TranscriptionBackend::poll(&restored, &job, &HeaderMap::new())
+            .await
+            .unwrap()
+    else {
         panic!("expected completed transcription");
     };
     assert_eq!(response.text, "नमस्ते");
@@ -555,19 +607,26 @@ async fn transcription_reopens_receipts_without_reusing_headers() {
 #[tokio::test]
 async fn transcription_defaults_reject_unsupported_options_without_fallback() {
     struct Direct;
-    impl SttBackend for Direct {
-        async fn submit(&self, _: &SttRequest) -> Result<Submission<SttResponse>, ModelError> {
+    impl TranscriptionBackend for Direct {
+        async fn submit(
+            &self,
+            _: &TranscriptionRequest,
+            _headers: &::http::HeaderMap,
+        ) -> Result<Submission<TranscriptionResponse>, ModelError> {
             panic!("an unsupported operation must never reach plain submission")
         }
     }
-    let client = SttClient::from_backend(Direct);
+    let client = TranscriptionClient::from_backend(Direct);
     let error = client.submit(&recording("hi")).await.unwrap_err();
     assert_eq!(error.kind(), ErrorKind::UnsupportedCapability);
     assert_eq!(
         error.message(),
         "portable settings are unsupported by this transcription backend"
     );
-    let request = SttRequest::new("audio/wav".into(), vec![1]);
+    let request = TranscriptionRequest::new(modelcogs::audio::generation::AudioData::Bytes {
+        mime_type: "audio/wav".into(),
+        data: vec![1],
+    });
     let error = client
         .with_provider_header("X-Work", "private")
         .unwrap()
@@ -575,7 +634,7 @@ async fn transcription_defaults_reject_unsupported_options_without_fallback() {
         .await
         .unwrap_err();
     assert_eq!(error.kind(), ErrorKind::UnsupportedCapability);
-    let callback = request.with_webhook_url("https://callback.example/stt".into());
+    let callback = request.with_webhook_url("https://callback.example/stt");
     let error = client.submit(&callback).await.unwrap_err();
     assert_eq!(error.kind(), ErrorKind::UnsupportedCapability);
     assert!(error.message().contains("webhooks"));

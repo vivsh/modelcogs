@@ -12,7 +12,7 @@ pub enum Provider {
     OpenRouter,
     /// fal model APIs.
     Fal,
-    /// WaveSpeedAI media APIs.
+    /// WaveSpeedAI language models and media APIs.
     WaveSpeed,
     /// Krea AI media APIs.
     Krea,

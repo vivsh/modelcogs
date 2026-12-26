@@ -33,10 +33,12 @@ impl ImageBackend for GeminiImageBackend {
     fn validate_plan(&self, input: &ImageRequest, count: usize) -> Result<(), ModelError> {
         request::validate_portable(request::model(&self.url)?, &self.options, input, count)
     }
-    async fn generate_image(&self, request: &ImageRequest) -> Result<ImageResponse, ModelError> {
-        ImageBackend::generate_image_with_headers(self, request, &::http::HeaderMap::new()).await
+
+    fn supports_generate_and_wait_headers(&self) -> bool {
+        true
     }
-    async fn generate_image_with_headers(
+
+    async fn generate_and_wait(
         &self,
         request: &ImageRequest,
         headers: &::http::HeaderMap,

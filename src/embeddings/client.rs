@@ -1,40 +1,51 @@
-use super::{EmbedRequest, EmbedResponse};
+use super::{EmbeddingRequest, EmbeddingResponse};
 use crate::ModelError;
+use http::HeaderMap;
 use std::{future::Future, pin::Pin};
 
 /// Implement dense embeddings without runtime erasure or procedural macros.
 pub trait EmbeddingBackend: Send + Sync {
-    /// Returns one vector per input, or an error without partial success.
+    /// Indicates whether one-use HTTP headers can accompany an embedding request.
+    fn supports_embed_headers(&self) -> bool {
+        false
+    }
+
+    /// Returns one vector per input. An empty map represents an ordinary call.
     fn embed(
         &self,
-        request: &EmbedRequest,
-    ) -> impl Future<Output = Result<EmbedResponse, ModelError>> + Send;
-    /// Performs `embed` with validated headers on its selected HTTP request. Unsupported by default.
-    fn embed_with_headers(
-        &self,
-        _request: &EmbedRequest,
-        _headers: &::http::HeaderMap,
-    ) -> impl Future<Output = Result<EmbedResponse, ModelError>> + Send {
-        async { Err(crate::provider_call::unsupported()) }
-    }
+        request: &EmbeddingRequest,
+        headers: &HeaderMap,
+    ) -> impl Future<Output = Result<EmbeddingResponse, ModelError>> + Send;
 }
 trait ErasedEmbeddingBackend: Send + Sync {
+    fn supports_embed_headers(&self) -> bool;
     fn embed<'a>(
         &'a self,
-        request: &'a EmbedRequest,
+        request: &'a EmbeddingRequest,
         headers: Option<&'a ::http::HeaderMap>,
-    ) -> Pin<Box<dyn Future<Output = Result<EmbedResponse, ModelError>> + Send + 'a>>;
+    ) -> Pin<Box<dyn Future<Output = Result<EmbeddingResponse, ModelError>> + Send + 'a>>;
 }
 impl<B: EmbeddingBackend> ErasedEmbeddingBackend for B {
+    fn supports_embed_headers(&self) -> bool {
+        EmbeddingBackend::supports_embed_headers(self)
+    }
+
     fn embed<'a>(
         &'a self,
-        request: &'a EmbedRequest,
+        request: &'a EmbeddingRequest,
         headers: Option<&'a ::http::HeaderMap>,
-    ) -> Pin<Box<dyn Future<Output = Result<EmbedResponse, ModelError>> + Send + 'a>> {
-        match headers {
-            Some(headers) => Box::pin(EmbeddingBackend::embed_with_headers(self, request, headers)),
-            None => Box::pin(EmbeddingBackend::embed(self, request)),
-        }
+    ) -> Pin<Box<dyn Future<Output = Result<EmbeddingResponse, ModelError>> + Send + 'a>> {
+        Box::pin(async move {
+            if headers.is_some() && !EmbeddingBackend::supports_embed_headers(self) {
+                return Err(crate::provider_call::unsupported());
+            }
+            super::contract::validate(request)?;
+            crate::registry::prepare::native(request.provider_config())?;
+            let empty = HeaderMap::new();
+            let result = EmbeddingBackend::embed(self, request, headers.unwrap_or(&empty)).await?;
+            super::contract::check_response(request, &result)?;
+            Ok(result)
+        })
     }
 }
 /// An owned model-bound embedding backend, with private runtime erasure.
@@ -58,13 +69,13 @@ impl EmbeddingClient {
         }
     }
     /// Embeds a homogeneous ordered batch.
-    pub async fn embed(&self, request: &EmbedRequest) -> Result<EmbedResponse, ModelError> {
+    pub async fn embed(&self, request: &EmbeddingRequest) -> Result<EmbeddingResponse, ModelError> {
         self.inner.embed(request, None).await
     }
 }
 impl<'a> crate::ProviderCall<'a, EmbeddingClient> {
     /// Consumes this handle and applies its headers only to the selected `embed` request.
-    pub async fn embed(self, request: &EmbedRequest) -> Result<EmbedResponse, ModelError> {
+    pub async fn embed(self, request: &EmbeddingRequest) -> Result<EmbeddingResponse, ModelError> {
         self.client
             .inner
             .embed(request, Some(&self.headers))
@@ -73,17 +84,21 @@ impl<'a> crate::ProviderCall<'a, EmbeddingClient> {
     }
 }
 impl EmbeddingBackend for EmbeddingClient {
-    async fn embed_with_headers(
-        &self,
-        request: &EmbedRequest,
-        headers: &::http::HeaderMap,
-    ) -> Result<EmbedResponse, ModelError> {
-        crate::ProviderCall::from_headers(self, headers)?
-            .embed(request)
-            .await
+    fn supports_embed_headers(&self) -> bool {
+        self.inner.supports_embed_headers()
     }
 
-    async fn embed(&self, request: &EmbedRequest) -> Result<EmbedResponse, ModelError> {
-        self.inner.embed(request, None).await
+    async fn embed(
+        &self,
+        request: &EmbeddingRequest,
+        headers: &HeaderMap,
+    ) -> Result<EmbeddingResponse, ModelError> {
+        if headers.is_empty() {
+            EmbeddingClient::embed(self, request).await
+        } else {
+            crate::ProviderCall::from_headers(self, headers)?
+                .embed(request)
+                .await
+        }
     }
 }

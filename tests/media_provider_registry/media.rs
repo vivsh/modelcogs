@@ -1,7 +1,7 @@
-use modelcogs::audio::stt::SttBackend;
+use modelcogs::audio::transcription::TranscriptionBackend;
 use modelcogs::audio::voice_clone::VoiceCloneBackend;
 use modelcogs::audio::voice_design::VoiceDesignBackend;
-use modelcogs::audio::{stt::*, voice::*, voice_clone::*, voice_design::*};
+use modelcogs::audio::{transcription::*, voice::*, voice_clone::*, voice_design::*};
 use modelcogs::images::ImageBackend;
 use modelcogs::images::*;
 use modelcogs::registry::{ProviderFactory, ProviderRegistry};
@@ -28,10 +28,14 @@ impl ProviderFactory<ImageOptions> for MediaFixture {
     }
 }
 
-impl ProviderFactory<SttOptions> for MediaFixture {
-    type Client = SttClient;
-    async fn create(&self, url: &ModelUrl, options: SttOptions) -> Result<SttClient, ModelError> {
-        Ok(SttClient::from_backend(Client {
+impl ProviderFactory<TranscriptionOptions> for MediaFixture {
+    type Client = TranscriptionClient;
+    async fn create(
+        &self,
+        url: &ModelUrl,
+        options: TranscriptionOptions,
+    ) -> Result<TranscriptionClient, ModelError> {
+        Ok(TranscriptionClient::from_backend(Client {
             url: url.clone(),
             config: options.provider_config,
         }))
@@ -67,7 +71,11 @@ impl ProviderFactory<VoiceCloneOptions> for MediaFixture {
 }
 
 impl ImageBackend for Client {
-    async fn generate_image(&self, request: &ImageRequest) -> Result<ImageResponse, ModelError> {
+    async fn generate_and_wait(
+        &self,
+        request: &ImageRequest,
+        _headers: &::http::HeaderMap,
+    ) -> Result<ImageResponse, ModelError> {
         Ok({
             let mut value = ImageResponse::new(vec![ImageData::Url {
                 url: "https://example.test/image.png".into(),
@@ -80,13 +88,14 @@ impl ImageBackend for Client {
     }
 }
 
-impl SttBackend for Client {
+impl TranscriptionBackend for Client {
     async fn submit(
         &self,
-        request: &SttRequest,
-    ) -> Result<modelcogs::Submission<SttResponse>, ModelError> {
+        request: &TranscriptionRequest,
+        _headers: &::http::HeaderMap,
+    ) -> Result<modelcogs::Submission<TranscriptionResponse>, ModelError> {
         Ok(modelcogs::Submission::Complete({
-            let mut value = SttResponse::new("hello".into());
+            let mut value = TranscriptionResponse::new("hello");
             value.raw_metadata = Some(json!({"model":self.url.model(),
             "config":self.config,"bytes":request.audio().inline_bytes().unwrap().1.len()}));
             value
@@ -98,11 +107,12 @@ impl VoiceDesignBackend for Client {
     async fn submit(
         &self,
         request: &VoiceDesignRequest,
+        _headers: &::http::HeaderMap,
     ) -> Result<modelcogs::Submission<VoiceDesignResponse>, ModelError> {
         Ok(modelcogs::Submission::Complete({
             let mut value = VoiceDesignResponse::new(vec![{
                 let mut value =
-                    VoicePreview::new(sample(&request.text), self.url.provider().as_str().into());
+                    VoicePreview::new(sample(&request.text), self.url.provider().as_str());
                 value.registration_token = None;
                 value
             }]);
@@ -116,6 +126,7 @@ impl VoiceCloneBackend for Client {
     async fn submit(
         &self,
         request: &VoiceCloneRequest,
+        _headers: &::http::HeaderMap,
     ) -> Result<modelcogs::Submission<Voice>, ModelError> {
         Ok(modelcogs::Submission::Complete({
             Voice::new(
@@ -142,11 +153,11 @@ async fn image_and_stt_extensions_preserve_options() {
     let registry = ProviderRegistry::new()
         .with_image_factory(modelcogs::Provider::External("acme".into()), MediaFixture)
         .unwrap()
-        .with_stt_factory(modelcogs::Provider::External("acme".into()), MediaFixture)
+        .with_transcription_factory(modelcogs::Provider::External("acme".into()), MediaFixture)
         .unwrap();
     let config = Some(json!({"native":"option"}));
     let image = registry
-        .image("acme:///image-model", {
+        .image_with("acme:///image-model", {
             let mut value = ImageOptions::default();
             value.provider_config = config.clone();
             value
@@ -154,8 +165,8 @@ async fn image_and_stt_extensions_preserve_options() {
         .await
         .unwrap();
     let stt = registry
-        .stt("acme:///stt-model", {
-            let mut value = SttOptions::default();
+        .transcription_with("acme:///stt-model", {
+            let mut value = TranscriptionOptions::default();
             value.provider_config = config.clone();
             value
         })
@@ -163,7 +174,7 @@ async fn image_and_stt_extensions_preserve_options() {
         .unwrap();
     drop(registry);
     let result = image
-        .generate_image(&ImageRequest::new("hello".into()))
+        .generate_and_wait(&ImageRequest::new("hello"))
         .await
         .unwrap();
     assert_eq!(
@@ -173,7 +184,11 @@ async fn image_and_stt_extensions_preserve_options() {
     assert_eq!(result.images.len(), 1);
     let result = stt
         .finish_transcription(&{
-            let mut value = SttRequest::new("audio/wav".into(), vec![1, 2, 3]);
+            let mut value =
+                TranscriptionRequest::new(modelcogs::audio::generation::AudioData::Bytes {
+                    mime_type: "audio/wav".into(),
+                    data: vec![1, 2, 3],
+                });
             value.provider_config = None;
             value
         })
@@ -195,7 +210,7 @@ async fn voice_extensions_keep_preview_and_identity_contracts() {
         .with_voice_clone_factory(modelcogs::Provider::External("acme".into()), MediaFixture)
         .unwrap();
     let design = registry
-        .voice_design("acme:///design", {
+        .voice_design_with("acme:///design", {
             let mut value = VoiceDesignOptions::default();
             value.provider_config = Some(json!({"candidate_count":1}));
             value
@@ -203,12 +218,12 @@ async fn voice_extensions_keep_preview_and_identity_contracts() {
         .await
         .unwrap();
     let clone = registry
-        .voice_clone("acme:///clone", VoiceCloneOptions::default())
+        .voice_clone_with("acme:///clone", VoiceCloneOptions::default())
         .await
         .unwrap();
     let result = design
         .finish_design(&{
-            let mut value = VoiceDesignRequest::default();
+            let mut value = VoiceDesignRequest::new("", "");
             value.text = "hello".into();
             value
         })

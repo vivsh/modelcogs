@@ -1,5 +1,5 @@
 //! Model-independent embedding task and retrieval text mappings.
-use super::{EmbedRequest, EmbedTaskType, contract};
+use super::{EmbeddingRequest, EmbeddingTaskType, contract};
 use crate::{ModelError, Provider};
 use serde::{Deserialize, Serialize};
 
@@ -71,7 +71,7 @@ impl EmbeddingTranslator {
     pub(crate) fn validate(
         &self,
         provider: &Provider,
-        request: &EmbedRequest,
+        request: &EmbeddingRequest,
     ) -> Result<(), ModelError> {
         contract::validate(request)?;
         if let Some(dimensions) = &self.dimensions {
@@ -99,7 +99,7 @@ impl EmbeddingTranslator {
     pub(crate) fn input(
         &self,
         provider: Provider,
-        request: &EmbedRequest,
+        request: &EmbeddingRequest,
         native_tasks: bool,
     ) -> Result<Vec<String>, ModelError> {
         self.validate(&provider, request)?;
@@ -114,11 +114,11 @@ impl EmbeddingTranslator {
             }
             (
                 EmbeddingTaskMapping::Retrieval { document, .. },
-                Some(EmbedTaskType::RetrievalDocument),
+                Some(EmbeddingTaskType::RetrievalDocument),
             ) if request.title.is_none() => document,
             (
                 EmbeddingTaskMapping::Retrieval { query, .. },
-                Some(EmbedTaskType::RetrievalQuery),
+                Some(EmbeddingTaskType::RetrievalQuery),
             ) => query,
             _ => return Err(unsupported()),
         };

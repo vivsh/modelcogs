@@ -63,7 +63,7 @@ fn preflight_checks_media_without_materializing_data_uris() {
         mime_type: "image/png".into(),
         data: "YWJj".into(),
     };
-    let request = ImageRequest::new("Edit".into()).with_references(vec![image.clone()]);
+    let request = ImageRequest::new("Edit").with_references(vec![image.clone()]);
     let plan = ImagePlan::Complete(&request);
     let fields = super::fields_with_mode(
         &ImageTranslator::edit("source"),
@@ -86,7 +86,7 @@ fn preflight_checks_media_without_materializing_data_uris() {
     .unwrap();
     assert_eq!(fields["source"], "data:image/png;base64,YWJj");
     let request = VideoRequest::new(
-        "Animate".into(),
+        "Animate",
         VideoInput::ImageToVideo {
             start_image: image,
             end_image: None,
@@ -102,7 +102,7 @@ fn preflight_checks_media_without_materializing_data_uris() {
     )
     .unwrap();
     assert_eq!(fields["start"], "");
-    let invalid = ImageRequest::new("Edit".into()).with_references(vec![ImageData::Base64 {
+    let invalid = ImageRequest::new("Edit").with_references(vec![ImageData::Base64 {
         mime_type: "image/png".into(),
         data: "%%%".into(),
     }]);

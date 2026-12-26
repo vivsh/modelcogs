@@ -2,7 +2,7 @@
 use super::media;
 use crate::core::error::{http, provider_failure_message};
 use crate::video::{
-    VideoBackend, VideoClient, VideoEvent, VideoJobStatus, VideoOptions, VideoRequest,
+    VideoBackend, VideoClient, VideoEvent, VideoEventStatus, VideoOptions, VideoRequest,
     VideoResponse,
 };
 use crate::{JobOperation, JobReceipt, JobStatus, ModelError, ModelUrl, Provider};
@@ -41,10 +41,12 @@ impl VideoBackend for GeminiVideoBackend {
                     .sanitized(&[self.url.api_key.as_deref().unwrap_or_default()])
             })
     }
-    async fn submit(&self, request: &VideoRequest) -> Result<JobReceipt, ModelError> {
-        VideoBackend::submit_with_headers(self, request, &::http::HeaderMap::new()).await
+
+    fn supports_submit_headers(&self) -> bool {
+        true
     }
-    async fn submit_with_headers(
+
+    async fn submit(
         &self,
         request: &VideoRequest,
         headers: &::http::HeaderMap,
@@ -72,16 +74,17 @@ impl VideoBackend for GeminiVideoBackend {
         .map_err(crate::jobs::submit_error)
     }
 
-    async fn poll(&self, receipt: &JobReceipt) -> Result<JobStatus<VideoResponse>, ModelError> {
-        VideoBackend::poll_with_headers(self, receipt, &::http::HeaderMap::new()).await
+    fn supports_poll_headers(&self) -> bool {
+        true
     }
-    async fn poll_with_headers(
+
+    async fn poll(
         &self,
         receipt: &JobReceipt,
         headers: &::http::HeaderMap,
     ) -> Result<JobStatus<VideoResponse>, ModelError> {
         receipt.validate(
-            Provider::Gemini,
+            &Provider::Gemini,
             request::target_model(&self.url),
             &JobOperation::Video,
         )?;
@@ -118,13 +121,13 @@ impl VideoBackend for GeminiVideoBackend {
         let result =
             http::mapped_response(reply, Provider::Gemini, "video status", &[key], |raw| {
                 match response::status(&self.url, job_id, raw)? {
-                    VideoJobStatus::Running { .. } => Ok(JobStatus::Running { retry_after }),
-                    VideoJobStatus::Queued { queue_position, .. } => Ok(JobStatus::Queued {
+                    VideoEventStatus::Running { .. } => Ok(JobStatus::Running { retry_after }),
+                    VideoEventStatus::Queued { queue_position, .. } => Ok(JobStatus::Queued {
                         queue_position,
                         retry_after,
                     }),
-                    VideoJobStatus::Succeeded { response } => Ok(JobStatus::Succeeded(response)),
-                    VideoJobStatus::Failed {
+                    VideoEventStatus::Succeeded { response } => Ok(JobStatus::Succeeded(response)),
+                    VideoEventStatus::Failed {
                         message,
                         raw_metadata,
                     } => Err(provider_failure_message(

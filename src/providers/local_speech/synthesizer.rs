@@ -1,11 +1,10 @@
 use super::{failed, invalid, native_path, no_request_config, setup, unsupported, worker_failed};
+use crate::audio::generation::AudioFormat;
 use crate::{
     ErrorKind, ModelError, ModelUrl, Provider, Submission,
     audio::{
         generation::pcm16_wav,
-        speech::{
-            SpeechBackend, SpeechClient, SpeechFormat, SpeechOptions, SpeechRequest, SpeechResponse,
-        },
+        speech::{SpeechBackend, SpeechClient, SpeechOptions, SpeechRequest, SpeechResponse},
         voice::VoiceData,
     },
     downloads::Package,
@@ -160,7 +159,7 @@ fn prepare(package: Package, request: &SpeechRequest) -> Result<Utterance<'_>, M
         || request
             .settings()
             .format()
-            .is_some_and(|value| value != SpeechFormat::Wav)
+            .is_some_and(|value| value != AudioFormat::Wav)
     {
         return Err(unsupported(
             Provider::Sherpa,
@@ -226,6 +225,7 @@ impl<M: SpeechModel> SpeechBackend for Backend<M> {
     async fn submit(
         &self,
         request: &SpeechRequest,
+        _headers: &::http::HeaderMap,
     ) -> Result<Submission<SpeechResponse>, ModelError> {
         let input = prepare(self.package, request)?;
         let model = Arc::clone(&self.model);

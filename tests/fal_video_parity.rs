@@ -18,7 +18,7 @@ fn route(base: &str, model: &str) -> String {
 /// Uses known media locations without fetching any source media.
 fn request() -> VideoRequest {
     VideoRequest::new(
-        "Boat".into(),
+        "Boat",
         VideoInput::ImageToVideo {
             start_image: ImageData::Url {
                 url: "https://media.example/first.png".into(),
@@ -52,14 +52,16 @@ async fn wan_wire_contract_and_restart() {
         "start_image_url":"old", "video_url":"old", "seed":7
     }));
     let client = options.create(&url).await.unwrap();
-    let req = request().with_webhook_url("https://app.example/done".into());
+    let req = request().with_webhook_url("https://app.example/done");
     let receipt = client
         .with_provider_header("X-Trace", "submit")
         .unwrap()
         .submit(&req)
         .await
-        .unwrap();
-    assert_eq!(receipt.provider_model, WAN);
+        .unwrap()
+        .into_receipt()
+        .expect("video is queued");
+    assert_eq!(receipt.provider_model(), WAN);
     let saved = serde_json::to_vec(&receipt).unwrap();
     drop(client);
     let restored: JobReceipt = serde_json::from_slice(&saved).unwrap();
@@ -68,7 +70,7 @@ async fn wan_wire_contract_and_restart() {
         client.poll(&restored).await.unwrap(),
         JobStatus::Succeeded(_)
     ));
-    client.submit(&request()).await.unwrap();
+    let _ = client.submit(&request()).await.unwrap();
     let wires: Vec<_> = wires.try_iter().collect();
     assert_eq!(wires.len(), 4);
     assert!(wires[0].starts_with(&format!("POST /{WAN}?fal_webhook=")));
@@ -97,7 +99,7 @@ async fn wan_alias_native_and_per_call_controls() {
         .with_fixture_model("fal:///vendor/custom/video", &format!("fal:///{WAN}"))
         .unwrap();
     let client = registry
-        .video(
+        .video_with(
             &route(&base, "vendor/custom/video"),
             VideoOptions::default().with_provider_config(json!({"frames_per_second":30})),
         )
@@ -106,15 +108,20 @@ async fn wan_alias_native_and_per_call_controls() {
     drop(registry);
     let req = request().with_provider_config(json!({"frames_per_second":12}));
     let restored = serde_json::from_value(serde_json::to_value(&req).unwrap()).unwrap();
-    let receipt = client.submit(&restored).await.unwrap();
-    assert_eq!(receipt.provider_model, "vendor/custom/video");
+    let receipt = client
+        .submit(&restored)
+        .await
+        .unwrap()
+        .into_receipt()
+        .expect("video is queued");
+    assert_eq!(receipt.provider_model(), "vendor/custom/video");
     let native = VideoRequest::new(
         String::new(),
         VideoInput::Native {
             payload: json!({"num_frames":11,"script":"custom"}),
         },
     );
-    client.submit(&native).await.unwrap();
+    let _ = client.submit(&native).await.unwrap();
     let calls: Vec<_> = wires.try_iter().collect();
     assert_eq!(calls.len(), 2);
     assert!(

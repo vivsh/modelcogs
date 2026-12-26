@@ -22,7 +22,7 @@ struct ReplyPredicate<R: ?Sized> {
 /// use modelcogs::{images::ImageResponse, testing::{ModelMock, Reply}, video::VideoRequest};
 /// let wrong = Reply::ok(ImageResponse::new(vec![]))
 ///     .matching("wrong request type", |_: &VideoRequest| true);
-/// let _ = ModelMock::builder().image("fal:///fixture").generate_image(wrong);
+/// let _ = ModelMock::builder().image("fal:///fixture").generate_and_wait(wrong);
 /// ```
 pub struct Reply<R: ?Sized, T> {
     result: Result<T, ModelError>,

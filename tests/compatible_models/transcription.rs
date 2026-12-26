@@ -1,6 +1,8 @@
 use super::{ack, body, endpoint, fixture, reply, serve, wire::serve_bytes};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use modelcogs::audio::stt::{SttOptions, SttRequest, SttSettings};
+use modelcogs::audio::transcription::{
+    TranscriptionOptions, TranscriptionRequest, TranscriptionSettings,
+};
 use modelcogs::{ErrorKind, JobStatus, Submission};
 use serde_json::json;
 
@@ -17,10 +19,13 @@ async fn hindi_wav_switches_by_url() {
     if !fixture("transcription::hindi_wav_switches_by_url") {
         return;
     }
-    let request = SttRequest::new("audio/wav".into(), WAV.to_vec())
-        .with_settings(SttSettings::default().with_language("hi"));
+    let request = TranscriptionRequest::new(modelcogs::audio::generation::AudioData::Bytes {
+        mime_type: "audio/wav".into(),
+        data: WAV.to_vec(),
+    })
+    .with_settings(TranscriptionSettings::default().with_language("hi"));
     let saved = serde_json::to_vec(&request).unwrap();
-    let restored: SttRequest = serde_json::from_slice(&saved).unwrap();
+    let restored: TranscriptionRequest = serde_json::from_slice(&saved).unwrap();
     let transcript = "नमस्ते";
     let done = reply(json!({"status":"COMPLETED"}));
     let result = reply(json!({"text":transcript}));
@@ -35,7 +40,7 @@ async fn hindi_wav_switches_by_url() {
     ]);
     for route in [WIZPER, SCRIBE, WHISPER] {
         let url = endpoint(route, &base);
-        let client = SttOptions::default().create(&url).await.unwrap();
+        let client = TranscriptionOptions::default().create(&url).await.unwrap();
         client.validate(&restored).unwrap();
         assert!(calls.try_recv().is_err());
         let submission = client.submit(&restored).await.unwrap();
@@ -43,7 +48,7 @@ async fn hindi_wav_switches_by_url() {
         let response = match submission {
             Submission::Queued(job) => {
                 let model = route.strip_prefix("fal:///").unwrap();
-                assert_eq!(job.provider_model, model);
+                assert_eq!(job.provider_model(), model);
                 let wire = std::str::from_utf8(&wire).unwrap();
                 assert!(wire.starts_with(&format!("POST /{model} ")));
                 let (key, code) = if route == WIZPER {
@@ -57,7 +62,7 @@ async fn hindi_wav_switches_by_url() {
                 );
                 let saved_job = serde_json::to_vec(&job).unwrap();
                 drop(client);
-                let fresh = SttOptions::default().create(&url).await.unwrap();
+                let fresh = TranscriptionOptions::default().create(&url).await.unwrap();
                 let JobStatus::Succeeded(response) = fresh
                     .poll(&serde_json::from_slice(&saved_job).unwrap())
                     .await
@@ -96,8 +101,8 @@ async fn native_settings_and_legacy_requests() {
     if !fixture("transcription::native_settings_and_legacy_requests") {
         return;
     }
-    let old = json!({"data":[1],"mime_type":"audio/wav","provider_config":{"language":null,"max_segment_len":9}});
-    let old_request: SttRequest = serde_json::from_value(old.clone()).unwrap();
+    let old = json!({"audio":{"type":"bytes","mime_type":"audio/wav","data":[1]},"provider_config":{"language":null,"max_segment_len":9}});
+    let old_request: TranscriptionRequest = serde_json::from_value(old.clone()).unwrap();
     assert_eq!(serde_json::to_value(&old_request).unwrap(), old);
     assert_eq!(old_request.settings().language(), None);
     let (base, calls) = serve(vec![
@@ -106,18 +111,21 @@ async fn native_settings_and_legacy_requests() {
         reply(ack("fal-ai/elevenlabs")),
         reply(json!({"text":"ok"})),
     ]);
-    let wizper = SttOptions::default()
+    let wizper = TranscriptionOptions::default()
         .with_provider_config(json!({"language":"en","max_segment_len":15,"merge_chunks":false}))
         .create(&endpoint(WIZPER, &base))
         .await
         .unwrap();
-    wizper.submit(&old_request).await.unwrap();
+    let _ = wizper.submit(&old_request).await.unwrap();
     assert_eq!(
         body(&calls.try_recv().unwrap()),
         json!({"audio_url":"data:audio/wav;base64,AQ==","language":null,"max_segment_len":9,"merge_chunks":false})
     );
-    let bare = SttRequest::new("audio/wav".into(), vec![1]);
-    SttOptions::default()
+    let bare = TranscriptionRequest::new(modelcogs::audio::generation::AudioData::Bytes {
+        mime_type: "audio/wav".into(),
+        data: vec![1],
+    });
+    let _ = TranscriptionOptions::default()
         .create(&endpoint(WIZPER, &base))
         .await
         .unwrap()
@@ -128,13 +136,13 @@ async fn native_settings_and_legacy_requests() {
         body(&calls.try_recv().unwrap()),
         json!({"audio_url":"data:audio/wav;base64,AQ=="})
     );
-    let request = bare.with_settings(SttSettings::default().with_language("hi"));
-    let scribe = SttOptions::default()
+    let request = bare.with_settings(TranscriptionSettings::default().with_language("hi"));
+    let scribe = TranscriptionOptions::default()
         .with_provider_config(json!({"tag_audio_events":false,"diarize":false}))
         .create(&endpoint(SCRIBE, &base))
         .await
         .unwrap();
-    scribe
+    let _ = scribe
         .submit(
             &request
                 .clone()
@@ -146,12 +154,12 @@ async fn native_settings_and_legacy_requests() {
         body(&calls.try_recv().unwrap()),
         json!({"audio_url":"data:audio/wav;base64,AQ==","language_code":"hin","diarize":true,"tag_audio_events":false})
     );
-    let whisper = SttOptions::default()
+    let whisper = TranscriptionOptions::default()
         .with_provider_config(json!({"temperature":0.5}))
         .create(&endpoint(WHISPER, &base))
         .await
         .unwrap();
-    whisper
+    let _ = whisper
         .submit(&request.with_provider_config(json!({"temperature":0})))
         .await
         .unwrap();
@@ -220,14 +228,17 @@ async fn incompatible_settings_fail_before_submission() {
             ErrorKind::UnsupportedCapability,
         ),
     ] {
-        let client = SttOptions::default()
+        let client = TranscriptionOptions::default()
             .with_provider_config(defaults)
             .create(&endpoint(route, &base))
             .await
             .unwrap();
-        let request = SttRequest::new("audio/wav".into(), vec![1])
-            .with_settings(SttSettings::default().with_language(code))
-            .with_provider_config(overrides);
+        let request = TranscriptionRequest::new(modelcogs::audio::generation::AudioData::Bytes {
+            mime_type: "audio/wav".into(),
+            data: vec![1],
+        })
+        .with_settings(TranscriptionSettings::default().with_language(code))
+        .with_provider_config(overrides);
         assert_eq!(client.validate(&request).unwrap_err().kind(), kind);
         assert_eq!(
             client

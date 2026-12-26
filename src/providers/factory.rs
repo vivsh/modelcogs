@@ -1,8 +1,8 @@
 use super::{anthropic, elevenlabs, fal, gemini, ollama, openai, openrouter, queued_media};
 use crate::audio::music::{MusicClient, MusicOptions};
 use crate::audio::sound::{SoundClient, SoundOptions};
-use crate::audio::stt::{SttClient, SttOptions};
-use crate::audio::tts::{TtsClient, TtsOptions};
+use crate::audio::speech::{SpeechClient, SpeechOptions};
+use crate::audio::transcription::{TranscriptionClient, TranscriptionOptions};
 use crate::audio::voice_clone::{VoiceCloneClient, VoiceCloneOptions};
 use crate::audio::voice_design::{VoiceDesignClient, VoiceDesignOptions};
 use crate::core::{ModelUrl, Provider};
@@ -52,7 +52,7 @@ pub(crate) fn create_llm_client(
     match url.provider {
         Provider::Gemini => gemini::new_client(url, options),
         Provider::OpenAi => openai::new_client(url, options),
-        Provider::OpenRouter => openrouter::new_client(url, options),
+        Provider::OpenRouter | Provider::WaveSpeed => openrouter::new_client(url, options),
         Provider::Anthropic => anthropic::new_client(url, options),
         Provider::Ollama => ollama::new_client(url, options),
         _ => Err(ModelError::unsupported(url.provider.clone(), "llm")),
@@ -95,8 +95,8 @@ pub(crate) fn create_image_client(
 /// Constructs a local speech model on a blocking worker or a remote speech client.
 pub(crate) async fn create_speech_client(
     url: &ModelUrl,
-    options: TtsOptions,
-) -> Result<TtsClient, ModelError> {
+    options: SpeechOptions,
+) -> Result<SpeechClient, ModelError> {
     if url.provider == Provider::Sherpa {
         #[cfg(feature = "local-speech")]
         return super::local_speech::speech(url, options)
@@ -120,8 +120,8 @@ pub(crate) async fn create_speech_client(
 /// Selects a supported speech synthesis adapter or returns an unsupported capability error.
 pub(crate) fn create_tts_client(
     url: &ModelUrl,
-    options: TtsOptions,
-) -> Result<TtsClient, ModelError> {
+    options: SpeechOptions,
+) -> Result<SpeechClient, ModelError> {
     match url.provider {
         Provider::Gemini => gemini::new_tts_client(url, options),
         Provider::OpenAi => openai::new_tts_client(url, options),
@@ -167,8 +167,8 @@ pub(crate) fn create_music_client(
 /// Constructs the local Whisper client or a remote transcription client.
 pub(crate) async fn create_transcription_client(
     url: &ModelUrl,
-    options: SttOptions,
-) -> Result<SttClient, ModelError> {
+    options: TranscriptionOptions,
+) -> Result<TranscriptionClient, ModelError> {
     if url.provider == Provider::Whisper {
         #[cfg(feature = "local-speech")]
         return super::local_speech::transcription(url, options)
@@ -192,8 +192,8 @@ pub(crate) async fn create_transcription_client(
 /// Selects a supported speech transcription adapter or returns an unsupported capability error.
 pub(crate) fn create_stt_client(
     url: &ModelUrl,
-    options: SttOptions,
-) -> Result<SttClient, ModelError> {
+    options: TranscriptionOptions,
+) -> Result<TranscriptionClient, ModelError> {
     match url.provider {
         Provider::Gemini => gemini::new_stt_client(url, options),
         Provider::OpenAi => openai::new_stt_client(url, options),

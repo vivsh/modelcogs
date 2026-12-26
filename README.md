@@ -19,25 +19,25 @@ ModelCogs is unpublished. Add the Git dependency below or use an unpacked local 
 modelcogs = { git = "https://github.com/vivsh/modelcogs.git" }
 ```
 
-Start with the options for the capability you need. Calling `create` binds the model and prepares a reusable client. For remote providers, the first generation happens when you invoke the client.
+Build one registry for the application and open a reusable client for each model. Use `ProviderRegistry::standard()?` for built-in transports and the compiled catalogue when enabled. The default method takes only the locator. Supply reusable settings with the corresponding `_with` method.
 
 ```rust
-use modelcogs::llm::{LlmOptions, LlmOutput, Message};
+use modelcogs::{ModelError, llm::{LlmOptions, Message}, registry::ProviderRegistry};
 
-async fn describe_scene() -> Result<(), modelcogs::ModelError> {
-    let client = LlmOptions::default()
-        .with_max_output_tokens(100)
-        .create("openai:///gpt-4o")
-        .await?;
-
+async fn describe_scene() -> Result<(), ModelError> {
+    let registry = ProviderRegistry::standard()?;
+    let chat = registry.llm_with(
+        "openai:///gpt-4o",
+        LlmOptions::default().with_max_output_tokens(100),
+    ).await?;
     let messages = [Message::user("Describe a street market at dawn in one sentence.")];
-    let response = client.execute(&messages).await?;
-    if let LlmOutput::Output(value) = response.output {
-        println!("{value}");
-    }
+    let response = chat.execute(&messages).await?;
+    println!("{}", response.text()?);
     Ok(())
 }
 ```
+
+`registry.llm(model)` uses default options. For one-off construction use `LlmOptions::default().create(model).await?`. Use `ProviderRegistry::new()` to enable only explicitly registered factories or `with_builtin_transports()` when supplying your own model catalogue. Opening a client never submits generation.
 
 A model URL takes the form `provider:///model`. The scheme selects an adapter and the path identifies the model or endpoint. Keep the full path for nested names such as `fal:///fal-ai/flux/schnell` and `openrouter:///anthropic/claude-sonnet-4.5`. Use `base_url` to specify a custom server, for example `ollama:///qwen3:8b?base_url=http://localhost:11434`.
 
@@ -60,16 +60,16 @@ fn print_charge(response: &impl GenerationMetadata) {
 
 OpenRouter chat, image, transcription, and completed video responses expose `usage.cost` in USD when supplied. A reported zero is a valid amount. For streams, read the completed response. For queued jobs, read the successful result. One charge covers all artifacts in that result.
 
-Use `fetch_provider_cost().await` for a charge that may require a lookup. It returns an existing charge immediately. For a completed fal generation with a request ID, it reads `FAL_BILLING_KEY` and makes one request to fal’s Billing Events API. Use a billing-enabled key for the account that generated the output. fal’s default search window is the past 24 hours. An empty result gives `Ok(None)`. Permission and decoding failures give `Err`. Attaching the amount to the response retains it for a later synchronous read. [fal Billing Events](https://fal.ai/docs/platform-apis/v1/models/billing-events)
+Use `registry.fetch_provider_cost(&response).await` for a charge that may require a lookup. It returns an existing charge immediately. For a completed fal generation with a request ID, it reads `FAL_BILLING_KEY` and makes one request to fal’s Billing Events API. Use a billing-enabled key for the account that generated the output. fal’s default search window is the past 24 hours. An empty result gives `Ok(None)`. Permission and decoding failures give `Err`. Attaching the amount to the response retains it for a later synchronous read. [fal Billing Events](https://fal.ai/docs/platform-apis/v1/models/billing-events)
 
-For WaveSpeedAI, the same method uses `WAVESPEED_BILLING_KEY` to look up the exact prediction and returns the net USD charge, including any refund. A missing or unsettled charge gives `Ok(None)`. Krea and Replicate generation results leave the charge absent. [WaveSpeedAI Billing](https://wavespeed.ai/docs/check-billings)
+For WaveSpeedAI media, the same method uses `WAVESPEED_BILLING_KEY` to look up the exact prediction and returns the net USD charge, including any refund. A missing or unsettled charge gives `Ok(None)`. Krea and Replicate generation results leave the charge absent. [WaveSpeedAI Billing](https://wavespeed.ai/docs/check-billings)
 
 ```rust
 use modelcogs::{GenerationMetadata, ModelError};
 use modelcogs::images::ImageResponse;
 
 async fn record_cost(mut image: ImageResponse) -> Result<ImageResponse, ModelError> {
-    if let Some(cost) = image.fetch_provider_cost().await? {
+    if let Some(cost) = modelcogs::registry::ProviderRegistry::with_builtin_transports().fetch_provider_cost(&image).await? {
         image = image.with_provider_cost(cost);
     }
     Ok(image)
@@ -84,9 +84,9 @@ Options hold settings you want to reuse, such as an LLM's output budget. Request
 
 | Capability | Built-in adapters | Call and delivery |
 | --- | --- | --- |
-| [Language models](#language-models) | OpenAI, Anthropic, Gemini, OpenRouter, Ollama | `execute` or `execute_stream` |
+| [Language models](#language-models) | OpenAI, Anthropic, Gemini, OpenRouter, WaveSpeedAI, Ollama | `execute` or `stream` |
 | [Embeddings](#embeddings) | OpenAI, Gemini, Ollama, optional local FastEmbed | `embed` returns vectors |
-| [Images](#images) | Fal, Gemini, OpenRouter, WaveSpeedAI, Krea, Replicate | `submit` returns images or a receipt. `generate_image` waits for images. |
+| [Images](#images) | Fal, Gemini, OpenRouter, WaveSpeedAI, Krea, Replicate | `submit` returns images or a receipt. `generate_and_wait` waits for images. |
 | [Video](#video) | Fal, Gemini Veo, OpenRouter, WaveSpeedAI, Krea, Replicate | `submit` returns a receipt |
 | [Face detection](#local-face-detection) | Local ONNX with YuNet or AnimeFace | `execute` returns face rectangles and scores |
 | [Head and body pose](#local-head-and-body-pose) | Local ONNX with 6DRepNet or YOLOX-Pose-m | `execute` returns head angles or body keypoints |
@@ -122,9 +122,9 @@ Chain the builder to add distinct headers. Duplicate names are rejected case-ins
 
 ### Submit once and resume a queued job
 
-A queued submission returns a serializable `JobReceipt`. Save it **before the first poll**, together with the model locator and a reference to the account that submitted it. Receipts can contain private provider metadata and, for some voice operations, the original transcript. Keep them in trusted storage.
+A queued submission returns a serializable `JobReceipt`. Save it **before the first poll**, together with the model locator and a reference to the account that submitted it. Receipts can contain private provider metadata and, for some voice operations, the original transcript. Keep them in trusted storage. Serialized receipts contain a version and a tagged operation with the context needed to decode and validate the result.
 
-Images, sound, music, speech, transcription, voice design, and voice cloning use `Submission<T>`. For speech, `Complete` contains a ready `SpeechResponse` and `Queued` contains the receipt. Built-in music routes currently return queued receipts. Video returns a receipt directly.
+Images, video, sound, music, speech, transcription, voice design and voice cloning use `Submission<T>`. For speech, `Complete` contains a ready `SpeechResponse` and `Queued` contains the receipt. Built-in video and music routes currently return queued receipts.
 
 These two functions can run in different processes. The first caller stores a queued receipt using Serde. After a restart, the second caller deserializes it and checks the job once using the same model, queue origin, and account.
 
@@ -136,7 +136,7 @@ const MODEL: &str = "fal:///fal-ai/kokoro/american-english";
 
 async fn start(text: String) -> Result<Submission<SpeechResponse>, ModelError> {
     let client = SpeechOptions::default().create(MODEL).await?;
-    client.submit(&SpeechRequest::new(text.into())).await
+    client.submit(&SpeechRequest::new(text)).await
 }
 
 async fn resume(saved: &JobReceipt) -> Result<JobStatus<SpeechResponse>, ModelError> {
@@ -184,7 +184,7 @@ use http::HeaderMap;
 use modelcogs::{ModelError, registry::{ProviderRegistry, WebhookBinding}};
 
 fn providers() -> Result<ProviderRegistry, ModelError> {
-    ProviderRegistry::with_builtins()
+    ProviderRegistry::with_builtin_transports()
         .with_webhook_binding("fal-media", WebhookBinding::Fal)?
         .with_webhook_binding("gemini-video", WebhookBinding::GeminiVideo {
             signing_secret_env: "GEMINI_VIDEO_WEBHOOK_SECRET".into(),
@@ -215,21 +215,42 @@ For WaveSpeedAI and Replicate, use `WebhookBinding::WaveSpeed { signing_secret_e
 
 Use `LlmOptions` to set a preamble, tools, thinking level, response format, or output token limit. `ResponseFormat` supports text, JSON, and JSON Schema. Applications that require schema conformance should validate the returned JSON. If generation exhausts the configured output budget, ModelCogs reports `OutputLimitReached`.
 
-For interactive output, consume `execute_stream` with `futures_util::StreamExt`. Display `TextDelta` as it arrives and collect tool fragments by their stream index. Use the `Completed` response for final output and tool execution. A stream can fail after displaying partial text.
+For interactive output, consume `stream` with `futures_util::StreamExt`. Display `TextDelta` as it arrives and collect tool fragments by their stream index. Use the `Completed` response for final output and tool execution. A stream can fail after displaying partial text.
 
 `estimate_tokens` estimates the full request locally. `count_tokens` asks a supported provider for its count. The corresponding `*_content_tokens` methods measure a standalone message. Estimates can differ from a model's tokenizer. [Streaming and tool-call example](examples/llm_streaming.rs)
 
-### Embeddings
+#### WaveSpeedAI
 
-`modelcogs::embeddings::EmbeddingClient` turns one text or an ordered batch into dense vectors. Use `EmbedRequest::new` for one input and `EmbedRequest::batch` for several. A successful batch returns one vector per input, in the same order.
+Set `WAVESPEED_API_KEY` and use the full model ID in a `wavespeed:///` URL. The language model client uses WaveSpeedAI's Chat Completions endpoint at `https://llm.wavespeed.ai/v1`. [WaveSpeedAI LLM quickstart](https://wavespeed.ai/docs/llm-service-quick-start)
 
 ```rust
-use modelcogs::embeddings::{EmbedRequest, EmbeddingOptions};
+use modelcogs::llm::{LlmOptions, Message};
+
+async fn summarize() -> Result<String, modelcogs::ModelError> {
+    let client = LlmOptions::default()
+        .with_max_output_tokens(256)
+        .create("wavespeed:///deepseek/deepseek-v4-flash")
+        .await?;
+    let response = client
+        .execute(&[Message::user("Summarize how a heat pump works in two sentences.")])
+        .await?;
+    Ok(response.text()?.to_owned())
+}
+```
+
+Use `stream` for incremental output. Image inputs, tool calls, JSON Schema and reasoning effort depend on the selected model. Token estimates are local, and completed responses include token counts when WaveSpeedAI supplies them. Chat IDs are available in `raw_metadata` (`id` for the completion and `request_id` for the transport correlation ID when present). Chat responses leave the charge absent, so `fetch_provider_cost` returns `Ok(None)` without a media prediction lookup. [Supported WaveSpeedAI models](https://wavespeed.ai/docs/supported-llm-models)
+
+### Embeddings
+
+`modelcogs::embeddings::EmbeddingClient` turns one text or an ordered batch into dense vectors. Use `EmbeddingRequest::new` for one input and `EmbeddingRequest::batch` for several. A successful batch returns one vector per input, in the same order.
+
+```rust
+use modelcogs::embeddings::{EmbeddingRequest, EmbeddingOptions};
 
 async fn embed_labels() -> Result<(), modelcogs::ModelError> {
     let client = EmbeddingOptions::default()
         .create("openai:///text-embedding-3-small").await?;
-    let request = EmbedRequest::batch(["street market".into(), "train station".into()]);
+    let request = EmbeddingRequest::batch(["street market".into(), "train station".into()]);
     let response = client.embed(&request).await?;
     println!("{} vectors", response.embeddings.len());
     Ok(())
@@ -240,7 +261,7 @@ Dimensions, retrieval tasks, titles, and instructions depend on the adapter. For
 
 ### Images
 
-`ImageRequest` carries a prompt, ordered reference images, and output settings. For a text-only request with provider defaults, call `generate_image(&ImageRequest::new(prompt))`. The result contains URLs or MIME-labelled base64 in `response.images`.
+`ImageRequest` carries a prompt, ordered reference images, and output settings. For a text-only request with provider defaults, call `generate_and_wait(&ImageRequest::new(prompt))`. The result contains URLs or MIME-labelled base64 in `response.images`.
 
 ```rust
 use modelcogs::images::{Canvas, ImageData, ImageFormat, ImageOptions, ImageRequest, ImageSettings};
@@ -254,11 +275,11 @@ async fn compose(
         .with_canvas(Canvas::aspect_ratio(4, 3))
         .with_count(2)
         .with_format(ImageFormat::Png);
-    let request = ImageRequest::new("Place the subject from image 1 in the setting from image 2.".into())
+    let request = ImageRequest::new("Place the subject from image 1 in the setting from image 2.")
         .with_references([subject, setting])
         .with_settings(settings);
     let client = ImageOptions::default().create(route).await?;
-    Ok(client.generate_image(&request).await?.images)
+    Ok(client.generate_and_wait(&request).await?.images)
 }
 ```
 
@@ -267,12 +288,14 @@ The same request works with `fal:///blackforestlabs/flux-3/klein/edit-image`, `f
 ```rust
 use modelcogs::images::{Canvas, ImageSettings, ResolutionTier};
 
-let settings = ImageSettings::default()
-    .with_canvas(Canvas::aspect_ratio(16, 9))
-    .with_resolution(ResolutionTier::new("2K")?);
+let settings = ImageSettings::default().with_canvas(Canvas::AspectRatio {
+    width: 16,
+    height: 9,
+    tier: Some(ResolutionTier::new("2K")?),
+});
 ```
 
-`VideoSettings` uses the same `ResolutionTier` type (also exported from `modelcogs::video`). A tier such as `2K` selects the model’s named pixel budget. It may combine with an aspect ratio, but conflicts with an exact canvas or a legacy image size. Case-insensitive matching preserves the provider’s spelling. Unsupported tiers fail preflight; distinct labels such as `512` and `0.5K` are matched individually.
+`VideoSettings` uses the same `ResolutionTier` type (also exported from `modelcogs::video`). A tier such as `2K` selects the model’s named pixel budget. Use `Canvas::Tier(tier)` alone or set `tier` on `Canvas::AspectRatio`. Case-insensitive matching preserves the provider’s spelling. Unsupported tiers fail preflight; distinct labels such as `512` and `0.5K` are matched individually.
 
 | Model family | Portable geometry | Ordered references | Output count and encoding |
 | --- | --- | --- | --- |
@@ -286,28 +309,28 @@ let settings = ImageSettings::default()
 | Krea 3 | Supported aspect ratios and 1K/2K/4K tiers (default 1K) | Text-to-image route | One, provider-selected encoding |
 | Replicate FLUX.1 Schnell | Supported aspect ratios | Text-to-image route | 1–4, PNG/JPEG/WebP |
 
-For a masked edit, call `ImageRequest::new(prompt).with_masked_edit(source, mask)` on `fal:///openai/gpt-image-2/edit`. Supply a binary mask matching the source dimensions. White marks the region to edit and black marks the region to retain. This route accepts one source for masked editing. ModelCogs passes the supplied images through and leaves their pixel contents and dimensions for the provider to inspect.
+For a masked edit, call `ImageRequest::new(prompt).with_masked_edit(MaskedEdit { source, mask })` on `fal:///openai/gpt-image-2/edit`. Supply a binary mask matching the source dimensions. White marks the region to edit and black marks the region to retain. This route accepts one source for masked editing. ModelCogs passes the supplied images through and leaves their pixel contents and dimensions for the provider to inspect.
 
-For planning, `client.validate_plan(&request, expected_reference_count)` checks known requirements before all guidance images exist. The count covers only the ordered references. `client.validate(&request)` checks the complete portable request locally. Generation validates automatically. Unsupported combinations fail before submission. An explicitly requested count is checked on the response. A short batch returns an error without a second generation call.
+For planning, `client.validate_plan(&request, expected_reference_count)` checks known requirements before all guidance images exist. The count covers only the ordered references. `client.validate(&request)` checks the complete portable request locally. Generation validates automatically. Unsupported combinations fail before submission. An explicitly requested count is checked on the response. A short batch returns an error without a second generation call. When a convenience wait fails after an acknowledgement, `error.job_receipt()` exposes the recoverable receipt if available.
 
-Use `ImageOptions::with_provider_config` for native defaults and `ImageRequest::with_provider_config` for per-call overrides. A native field that duplicates an explicit portable control causes a validation error. A fal Nano Banana request can use a portable aspect ratio alongside a typed or native resolution. The legacy `with_size` builder accepts provider-specific labels. Choose either that builder or portable geometry and resolution settings.
+Use `ImageOptions::with_provider_config` for native defaults and `ImageRequest::with_provider_config` for per-call overrides. A native field that duplicates an explicit portable control causes a validation error. A fal Nano Banana request can use a portable aspect ratio alongside a typed or native resolution. Use `Canvas::NativeSize { label }` for a provider-specific image size. Exact geometry, aspect ratio, resolution tier and native size share one setting.
 
-Existing serialized requests still load. Rust callers that accessed fields directly can read them with getters such as `request.prompt()` and `request.provider_config()`. Custom image backends opt into portable controls through `ImageBackend::validate_plan`. Register a compatible model to reuse an existing adapter’s rules for a new endpoint. [Gemini media example](examples/gemini_media.rs) · [OpenRouter Images API](https://openrouter.ai/docs/guides/overview/multimodal/image-generation)
+Read request data with accessors such as `request.prompt()` and `request.provider_config()`. Custom image backends opt into portable controls through `ImageBackend::validate_plan`. Register a compatible model to reuse an existing adapter’s rules for a new endpoint. [Gemini media example](examples/gemini_media.rs) · [OpenRouter Images API](https://openrouter.ai/docs/guides/overview/multimodal/image-generation)
 
 ### Video
 
 Build a `VideoRequest` once and select the model when creating the client. `VideoSettings` can request a duration in whole seconds, a canvas (aspect ratio or exact pixels), and generated audio. Omit a setting to accept the model default. This example works with `fal:///fal-ai/veo3.1/fast/first-last-frame-to-video`, `openrouter:///google/veo-3.1`, and `gemini:///veo-3.1-generate-preview` when both frames are inline PNG or JPEG images.
 
 ```rust
-use modelcogs::{JobReceipt, ModelError};
+use modelcogs::{ModelError, Submission};
 use modelcogs::images::ImageData;
 use modelcogs::video::{Canvas, VideoInput, VideoOptions, VideoRequest, VideoSettings};
 
 async fn animate(model: &str, opening: ImageData, closing: ImageData)
-    -> Result<JobReceipt, ModelError>
+    -> Result<Submission<modelcogs::video::VideoResponse>, ModelError>
 {
     let request = VideoRequest::new(
-        "The boat leaves the dock and enters the fog.".into(),
+        "The boat leaves the dock and enters the fog.",
         VideoInput::ImageToVideo { start_image: opening, end_image: Some(closing) },
     )
     .with_settings(VideoSettings::default()
@@ -330,7 +353,7 @@ Use `client.validate(&request)` to check a candidate model locally. Submission c
 | `VideoToVideo` | Transforms a source `VideoData` clip. Supply a separate `AudioData` recording only on routes that accept one. |
 | `ExtendVideo` | Continues the supplied clip. On compatible mappings, duration is the length of the new segment. |
 | `DialogueToVideo` | Uses a still image or video and two or more positional audio tracks with explicit playback order. |
-| `ReferenceToVideo` | Existing reference-only requests keep their original representation. OpenRouter Seedance 2.0 and 2.5 accept mixed lists with HTTPS video references. Fal Seedance 2.5 US accepts ordered images or ordered videos and rejects a mixed list. Gemini Veo 3.1 and Fast accept up to three inline images for eight-second clips. |
+| `ReferenceToVideo` | Add guidance with `with_reference` or `with_references` on the request. OpenRouter Seedance 2.0 and 2.5 accept mixed lists with HTTPS video references. Fal Seedance 2.5 US accepts ordered images or ordered videos and rejects a mixed list. Gemini Veo 3.1 and Fast accept up to three inline images for eight-second clips. |
 | `MotionTransfer` and `LipSync` | Keep the character image and driving video, or source video and speech track, in distinct roles on compatible fal endpoints. |
 | `Native` | Supplies the full native input on supported fal, OpenRouter and WaveSpeed routes. Use native controls and references inside the payload. |
 
@@ -358,7 +381,7 @@ use modelcogs::video::{VideoData, VideoInput, VideoOptions, VideoReference, Vide
 use modelcogs::{JobReceipt, ModelError};
 
 fn routes() -> Result<ProviderRegistry, ModelError> {
-    ProviderRegistry::with_builtins()
+    ProviderRegistry::with_builtin_transports()
         .with_video_translator(
             "fal:///fal-ai/kling-video/ai-avatar/v2/pro",
             VideoTranslator::speech("image_url", "audio_url"),
@@ -370,11 +393,11 @@ fn routes() -> Result<ProviderRegistry, ModelError> {
 }
 
 async fn speak(registry: &ProviderRegistry, portrait: ImageData, dialogue: AudioData)
-    -> Result<JobReceipt, ModelError>
+    -> Result<Submission<modelcogs::video::VideoResponse>, ModelError>
 {
-    let client = registry.video("fal:///fal-ai/kling-video/ai-avatar/v2/pro",
+    let client = registry.video_with("fal:///fal-ai/kling-video/ai-avatar/v2/pro",
         VideoOptions::default()).await?;
-    let request = VideoRequest::new("Speak softly.".into(), VideoInput::SpeechToVideo {
+    let request = VideoRequest::new("Speak softly.", VideoInput::SpeechToVideo {
         image: Some(portrait),
         audio: dialogue,
     });
@@ -382,12 +405,12 @@ async fn speak(registry: &ProviderRegistry, portrait: ImageData, dialogue: Audio
 }
 
 async fn edit(registry: &ProviderRegistry, source: VideoData, scene: ImageData)
-    -> Result<JobReceipt, ModelError>
+    -> Result<Submission<modelcogs::video::VideoResponse>, ModelError>
 {
-    let client = registry.video("wavespeed:///kwaivgi/kling-video-o3-std/video-edit",
+    let client = registry.video_with("wavespeed:///kwaivgi/kling-video-o3-std/video-edit",
         VideoOptions::default()).await?;
     let request = VideoRequest::new(
-        "Match the background of <<<video_1>>> to <<<image_1>>>.".into(),
+        "Match the background of <<<video_1>>> to <<<image_1>>>.",
         VideoInput::VideoToVideo { video: source, audio: None },
     ).with_reference(VideoReference::Image(scene));
     client.submit(&request).await
@@ -414,9 +437,9 @@ match client.submit(&ImageRequest::new(prompt)).await? {
 }
 ```
 
-The storage functions belong to your application. Direct fal, Gemini and OpenRouter image calls return `Complete`. The three providers below return a receipt on acknowledgement. For a single call, `generate_image` handles an immediate result or waits up to two minutes after acknowledgement and includes the job ID on timeout. Existing exhaustive matches on `JobOperation` need an `Image { count, format }` arm. [Executable restart tests](tests/queued_images.rs)
+The storage functions belong to your application. Direct fal, Gemini and OpenRouter image calls return `Complete`. The three providers below return a receipt on acknowledgement. For a single call, `generate_and_wait` handles an immediate result or waits up to two minutes after acknowledgement and includes the job ID on timeout. Existing exhaustive matches on `JobOperation` need an `Image { count, format }` arm. [Executable restart tests](tests/queued_images.rs)
 
-`VideoClient::submit` returns a receipt directly. Keep it for later polls or to correlate a [verified callback](#verify-callbacks-through-a-registry).
+`VideoClient::submit` returns `Submission<VideoResponse>`. Keep a queued receipt for later polls or to correlate a [verified callback](#verify-callbacks-through-a-registry).
 
 | Credential | Image model URL | Image-to-video model URL |
 | --- | --- | --- |
@@ -424,7 +447,7 @@ The storage functions belong to your application. Direct fal, Gemini and OpenRou
 | `KREA_API_KEY` | `krea:///image/krea/krea-3` | `krea:///video/minimax/hailuo-02` |
 | `REPLICATE_API_TOKEN` | `replicate:///black-forest-labs/flux-schnell` | `replicate:///minimax/video-01` |
 
-WaveSpeed Wan accepts hosted opening and optional closing frames for 5 or 8 seconds. Krea Hailuo-02 accepts an opening and optional closing frame for 6 or 10 seconds, with 1080p limited to 6 seconds. Replicate Hailuo takes one opening frame for a six-second clip. Use the opening frame to set the aspect ratio and `VideoSettings::with_resolution(ResolutionTier::new("720p")?)` for WaveSpeed Wan or `768p`/`1080p` for Krea Hailuo-02. Native resolution settings remain supported. The three video routes are silent.
+WaveSpeed Wan accepts hosted opening and optional closing frames for 5 or 8 seconds. Krea Hailuo-02 accepts an opening and optional closing frame for 6 or 10 seconds, with 1080p limited to 6 seconds. Replicate Hailuo takes one opening frame for a six-second clip. Use the opening frame to set the aspect ratio and `VideoSettings::with_canvas(Canvas::Tier(ResolutionTier::new("720p")?))` for WaveSpeed Wan or `768p`/`1080p` for Krea Hailuo-02. Native resolution settings remain supported. The three video routes are silent.
 
 ### Speech synthesis
 
@@ -432,21 +455,22 @@ WaveSpeed Wan accepts hosted opening and optional closing frames for 5 or 8 seco
 
 For OpenAI, select `openai:///tts-1` and supply a voice such as `Voice::id("openai", "alloy")`. For Gemini speech, a preset such as `Voice::id("gemini", "Kore")` can be combined with supported language and delivery instructions. A voice belongs to a provider or model family. Use its original scope when passing it to synthesis.
 
-For OpenRouter speech, select a catalog model such as `openrouter:///hexgrad/kokoro-82m` and supply a voice such as `Voice::id("openrouter/hexgrad/kokoro-82m", "af_alloy")`. Use `.with_format("mp3".into())` when the model supports MP3. The adapter returns buffered audio through `Submission::Complete`. [OpenRouter Kokoro API](https://openrouter.ai/hexgrad/kokoro-82m)
+For OpenRouter speech, select a catalog model such as `openrouter:///hexgrad/kokoro-82m` and supply a voice such as `Voice::id("openrouter/hexgrad/kokoro-82m", "af_alloy")`. Use `.with_format(AudioFormat::Mp3)` when the model supports MP3. The adapter returns buffered audio through `Submission::Complete`. [OpenRouter Kokoro API](https://openrouter.ai/hexgrad/kokoro-82m)
 
-Use `SpeechSettings` for a speaking-rate multiplier, an explicit language tag, or an output encoding (`SpeechFormat::{Mp3, Wav, Flac}`). Each control is optional. The bound model checks explicit requirements before submission. The same saved request works with both MiniMax 2.8 routes:
+Use `SpeechSettings` for a speaking-rate multiplier, an explicit language tag, or an output encoding (`AudioFormat::{Mp3, Wav, Flac}`). Each control is optional. The bound model checks explicit requirements before submission. The same saved request works with both MiniMax 2.8 routes:
 
 ```rust
 use modelcogs::{ModelError, Submission};
 use modelcogs::audio::{
-    speech::{SpeechFormat, SpeechOptions, SpeechRequest, SpeechResponse, SpeechSettings},
+    generation::AudioFormat,
+    speech::{SpeechOptions, SpeechRequest, SpeechResponse, SpeechSettings},
     voice::Voice,
 };
 
 async fn narrate(model_url: &str, voice: Voice) -> Result<Submission<SpeechResponse>, ModelError> {
-    let request = SpeechRequest::new("The last train leaves at nine.".into())
+    let request = SpeechRequest::new("The last train leaves at nine.")
         .with_voice(voice)
-        .with_settings(SpeechSettings::default().with_speed(0.9).with_format(SpeechFormat::Mp3))
+        .with_settings(SpeechSettings::default().with_speed(0.9).with_format(AudioFormat::Mp3))
         .with_provider_config(serde_json::json!({ "voice_setting": { "emotion": "sad" } }));
 
     let client = SpeechOptions::default().create(model_url).await?;
@@ -460,7 +484,7 @@ Other verified mappings include WAV and explicit language on direct Gemini speec
 
 `with_provider_config` accepts per-request native options. Native request fields still override client defaults at the top level. A portable setting conflicts with the same native field in either layer, even if both give it the same value. A saved request with the older top-level `language` or string `format` retains its original mapping, including native format names. Use request builders and read accessors such as `input()`, `voice()`, and `settings()` when migrating direct field access.
 
-The existing `audio::tts::Tts*` names and registry `tts` methods are aliases of the speech API. Saved text requests retain their original string-valued input on serialization. Conversion requests use a tagged input and require the updated reader. The constructor accepts `SpeechInput` (use `text.into()` for a string), and the accessor returns the typed input. Synthesis-only backends can use `request.text_input()?` to reject conversion explicitly.
+The existing `audio::speech::Tts*` names and registry `tts` methods are aliases of the speech API. Saved text requests retain their original string-valued input on serialization. Conversion requests use a tagged input and require the updated reader. The constructor accepts `SpeechInput` (use `text.into()` for a string), and the accessor returns the typed input. Synthesis-only backends can use `request.text_input()?` to reject conversion explicitly.
 
 ### Local speech and transcription
 
@@ -476,7 +500,7 @@ Enable the optional `local-speech` feature. The ordinary speech and STT clients 
 use modelcogs::{ErrorKind, ModelError, Submission, downloads::{self, Package}};
 use modelcogs::audio::{
     speech::{SpeechOptions, SpeechRequest, SpeechSettings},
-    stt::{SttOptions, SttRequest, SttSettings},
+    transcription::{TranscriptionOptions, TranscriptionRequest, TranscriptionSettings},
     voice::Voice,
 };
 
@@ -484,17 +508,19 @@ async fn local_speech(model_root: &std::path::Path) -> Result<(), ModelError> {
     let tts = SpeechOptions::default()
         .with_model_dir(downloads::install(Package::Kokoro, model_root).await?)
         .create(modelcogs::local_models::KOKORO).await?;
-    let request = SpeechRequest::new("आज meeting के बाद घर चलेंगे।".into())
+    let request = SpeechRequest::new("आज meeting के बाद घर चलेंगे।")
         .with_voice(Voice::id("sherpa/kokoro-82m", "hf_alpha"))
         .with_settings(SpeechSettings::default().with_language("hi"));
     let Submission::Complete(speech) = tts.submit(&request).await? else {
         return Err(ModelError::new(ErrorKind::InvalidResponse, "expected local speech"));
     };
-    let stt = SttOptions::default()
+    let stt = TranscriptionOptions::default()
         .with_model_dir(downloads::install(Package::WhisperTurbo, model_root).await?)
         .create(modelcogs::local_models::WHISPER_TURBO).await?;
-    let request = SttRequest::new(speech.mime_type, speech.data)
-        .with_settings(SttSettings::default().with_language("hi"));
+    let request = TranscriptionRequest::new(modelcogs::audio::generation::AudioData::Bytes {
+        mime_type: speech.mime_type, data: speech.data,
+    })
+        .with_settings(TranscriptionSettings::default().with_language("hi"));
     let Submission::Complete(transcript) = stt.submit(&request).await? else {
         return Err(ModelError::new(ErrorKind::InvalidResponse, "expected local transcript"));
     };
@@ -543,29 +569,31 @@ WaveSpeed supports `wavespeed:///minimax/speech-2.8-hd` for synthesis with a sco
 
 ### Transcription
 
-Use `SttSettings::with_language` when you know the language spoken on a recording. For example, this Hindi WAV request works with `fal:///fal-ai/wizper`, `fal:///fal-ai/elevenlabs/speech-to-text/scribe-v2`, or `openai:///whisper-1`. Choose the route when creating the client.
+Use `TranscriptionSettings::with_language` when you know the language spoken on a recording. For example, this Hindi WAV request works with `fal:///fal-ai/wizper`, `fal:///fal-ai/elevenlabs/speech-to-text/scribe-v2`, or `openai:///whisper-1`. Choose the route when creating the client.
 
 ```rust
 use modelcogs::{ModelError, Submission};
-use modelcogs::audio::stt::{SttOptions, SttRequest, SttResponse, SttSettings};
+use modelcogs::audio::transcription::{TranscriptionOptions, TranscriptionRequest, TranscriptionResponse, TranscriptionSettings};
 
-async fn transcribe(model_url: &str, wav: Vec<u8>) -> Result<Submission<SttResponse>, ModelError> {
-    let request = SttRequest::new("audio/wav".into(), wav)
-        .with_settings(SttSettings::default().with_language("hi"));
-    let client = SttOptions::default().create(model_url).await?;
+async fn transcribe(model_url: &str, wav: Vec<u8>) -> Result<Submission<TranscriptionResponse>, ModelError> {
+    let request = TranscriptionRequest::new(modelcogs::audio::generation::AudioData::Bytes {
+        mime_type: "audio/wav".into(), data: wav,
+    })
+        .with_settings(TranscriptionSettings::default().with_language("hi"));
+    let client = TranscriptionOptions::default().create(model_url).await?;
     client.submit(&request).await
 }
 ```
 
-Wizper receives `language: "hi"`, Scribe receives `language_code: "hin"`, and Whisper receives the multipart form field `language=hi`. Whisper returns `Submission::Complete`. Both fal routes return `Submission::Queued`: save the receipt and poll on the original model. Read `SttResponse::text` for the transcript and `raw_metadata` for any native timing or speaker information.
+Wizper receives `language: "hi"`, Scribe receives `language_code: "hin"`, and Whisper receives the multipart form field `language=hi`. Whisper returns `Submission::Complete`. Both fal routes return `Submission::Queued`: save the receipt and poll on the original model. Read `TranscriptionResponse::text` for the transcript and `raw_metadata` for any native timing or speaker information.
 
 Use lowercase language codes. Omission preserves the model’s default, including Wizper’s English default. For explicit automatic detection on Wizper, omit the portable language and use native `{"language": null}`. `client.validate(&request)` checks the selected model and language locally. An unsupported model or language returns `UnsupportedCapability`. Gemini supports direct original-language transcription with the portable language omitted.
 
-Keep route-specific defaults in `SttOptions::with_provider_config`, such as Scribe’s `{"tag_audio_events": false}`. Use `SttRequest::with_provider_config` for native per-call overrides. An explicit portable language conflicts with its mapped native key in either layer, even for equal or null values. Existing saved requests keep their native behavior. [Wizper schema](https://fal.ai/models/fal-ai/wizper/api) · [Scribe v2 schema](https://fal.ai/models/fal-ai/elevenlabs/speech-to-text/scribe-v2/api) · [OpenAI transcription API](https://developers.openai.com/api/reference/resources/audio/subresources/transcriptions/methods/create)
+Keep route-specific defaults in `TranscriptionOptions::with_provider_config`, such as Scribe’s `{"tag_audio_events": false}`. Use `TranscriptionRequest::with_provider_config` for native per-call overrides. An explicit portable language conflicts with its mapped native key in either layer, even for equal or null values. Existing saved requests keep their native behavior. [Wizper schema](https://fal.ai/models/fal-ai/wizper/api) · [Scribe v2 schema](https://fal.ai/models/fal-ai/elevenlabs/speech-to-text/scribe-v2/api) · [OpenAI transcription API](https://developers.openai.com/api/reference/resources/audio/subresources/transcriptions/methods/create)
 
-OpenRouter's transcription endpoint accepts inline WAV, MP3, FLAC, M4A, Ogg, WebM and AAC through the same `SttRequest` (Bytes or Base64). Choose `openrouter:///openai/whisper-large-v3` for example. For word timing, add native `{"response_format":"verbose_json","timestamp_granularities":["word"]}`. The direct response retains provider timing metadata, generation ID, reported token usage and exact USD cost when present. Applications can also register the reusable `SttTranslator::openrouter()` mapping. [OpenRouter transcription](https://openrouter.ai/blog/tutorials/transcription-on-openrouter/)
+OpenRouter's transcription endpoint accepts inline WAV, MP3, FLAC, M4A, Ogg, WebM and AAC through the same `TranscriptionRequest` (Bytes or Base64). Choose `openrouter:///openai/whisper-large-v3` for example. For word timing, add native `{"response_format":"verbose_json","timestamp_granularities":["word"]}`. The direct response retains provider timing metadata, generation ID, reported token usage and exact USD cost when present. Applications can also register the reusable `TranscriptionTranslator::openrouter()` mapping. [OpenRouter transcription](https://openrouter.ai/blog/tutorials/transcription-on-openrouter/)
 
-Use `SttRequest::from_audio(AudioData::Url { url })` for hosted routes. WaveSpeed supports `wavespeed:///wavespeed-ai/openai-whisper`, `wavespeed:///wavespeed-ai/openai-whisper-turbo`, `wavespeed:///wavespeed-ai/heartmula/transcribe-lyrics`, `wavespeed:///elevenlabs/scribe-v2` and `wavespeed:///elevenlabs/scribe-v3` directly. Both Scribe versions were verified with actual completed predictions. Scribe accepts ISO 639-1 or ISO 639-3 language hints and retains word timings and speaker labels in response metadata. Whisper uses HTTPS audio locations and explicit supported language codes. Additional registered `SttTranslator` mappings must return the structured transcript shape. Previously saved raw-byte requests continue to load as `AudioData::Bytes` and serialize in their original form. Use `request.audio()` to inspect the recording.
+Use `TranscriptionRequest::new(AudioData::Url { url })` for hosted routes. WaveSpeed supports `wavespeed:///wavespeed-ai/openai-whisper`, `wavespeed:///wavespeed-ai/openai-whisper-turbo`, `wavespeed:///wavespeed-ai/heartmula/transcribe-lyrics`, `wavespeed:///elevenlabs/scribe-v2` and `wavespeed:///elevenlabs/scribe-v3` directly. Both Scribe versions were verified with actual completed predictions. Scribe accepts ISO 639-1 or ISO 639-3 language hints and retains word timings and speaker labels in response metadata. Whisper uses HTTPS audio locations and explicit supported language codes. Additional registered `TranscriptionTranslator` mappings must return the structured transcript shape. Transcription requests and voice samples serialize the same tagged `AudioData` under the `audio` field. Use `request.audio()` to inspect the recording.
 
 ### Voice design
 
@@ -577,7 +605,7 @@ For example, the same design request works with `elevenlabs:///eleven_multilingu
 
 ### Voice cloning
 
-`modelcogs::audio::voice_clone::VoiceCloneClient` accepts a `VoiceCloneRequest` built from reference recordings. The completed output is a scoped `Voice` that a compatible TTS client can consume with `TtsRequest::with_voice`.
+`modelcogs::audio::voice_clone::VoiceCloneClient` accepts a `VoiceCloneRequest` built from reference recordings. The completed output is a scoped `Voice` that a compatible TTS client can consume with `SpeechRequest::with_voice`.
 
 Fal's `fal-ai/qwen-3-tts/clone-voice/1.7b` requires one sample and its exact transcript and returns an embedding. Native `elevenlabs:///ivc` accepts one or more samples and requires a name. It can create a remote voice that needs verification. ModelCogs returns an error with provider evidence if verification is required. The application owns selection, storage of private recordings and identities, and cleanup of remote resources.
 
@@ -622,7 +650,7 @@ use modelcogs::audio::generation::AudioResponse;
 use modelcogs::audio::sound::{SoundOptions, SoundRequest};
 
 async fn station_effect(model_url: &str) -> Result<Submission<AudioResponse>, ModelError> {
-    let request = SoundRequest::new("A distant train whistle".into());
+    let request = SoundRequest::new("A distant train whistle");
     SoundOptions::default().create(model_url).await?.submit(&request).await
 }
 ```
@@ -631,7 +659,7 @@ Match `client.submit(&request).await?` on `Submission::Complete(audio)` or `Subm
 
 Use `request.with_settings(SoundSettings::default().with_duration_seconds(8.0).with_looped(true))` for an eight-second seamless loop. Both ElevenLabs models accept it. False permits an ordinary effect. Omission defers to the model or native options. `client.validate(&request)` checks the selected route locally, and submission enforces the same checks. Unsupported durations, required loops and callbacks on direct models fail before the generation request.
 
-Keep model-specific defaults in `SoundOptions::with_provider_config` and per-call overrides in `SoundRequest::with_provider_config`. For example, Stable Audio accepts native `seed` and `output_format`; Seed Audio accepts `response_format` and `speed`. Stable Audio maps the brief to `prompt` and the portable duration to `duration`. Seed Audio sends the brief as a bracketed sound cue in `input`. An explicit portable control conflicts with its native key in either layer. Legacy request fields keep their precedence. [Stable Audio schema](https://fal.ai/models/fal-ai/stable-audio-3/small/sfx/text-to-audio/api) · [Seed Audio API and cue examples](https://openrouter.ai/bytedance-seed/seed-audio-1-5/llms.txt)
+Keep model-specific defaults in `SoundOptions::with_provider_config` and per-call overrides in `SoundRequest::with_provider_config`. For example, Stable Audio accepts native `seed` and `output_format`; Seed Audio accepts `response_format` and `speed`. Stable Audio maps the brief to `prompt` and the portable duration to `duration`. Seed Audio sends the brief as a bracketed sound cue in `input`. An explicit portable control conflicts with its native key in either layer. Native request overrides take precedence over native client defaults. [Stable Audio schema](https://fal.ai/models/fal-ai/stable-audio-3/small/sfx/text-to-audio/api) · [Seed Audio API and cue examples](https://openrouter.ai/bytedance-seed/seed-audio-1-5/llms.txt)
 
 ### Music
 
@@ -642,7 +670,7 @@ use modelcogs::{ModelError, Submission};
 use modelcogs::audio::{generation::AudioResponse, music::{MusicDuration, MusicOptions, MusicRequest, MusicSettings}};
 
 async fn score(model_url: &str) -> Result<Submission<AudioResponse>, ModelError> {
-    let request = MusicRequest::new("A quiet piano trio under the station farewell.".into())
+    let request = MusicRequest::new("A quiet piano trio under the station farewell.")
         .with_settings(MusicSettings::default()
             .with_duration(MusicDuration::TargetSeconds(30.0))
             .with_instrumental(true))
@@ -670,7 +698,7 @@ WaveSpeed's `minimax/music-3.0` supports lyrics and instrumental mode. Its `mure
 
 Confirm the output modality when choosing audiovisual routes. Some catalogued video-to-audio models actually return a video containing generated sound. For example, WaveSpeed's MMAudio v2 public examples return MP4 output. Register a `VideoTranslator::edit("video")` mapping for this contract if your workflow needs the complete video.
 
-Completed sound and music results expose `AudioResponse::audios()` in provider order. For a single-artifact workflow, use `single_audio()?`, which checks that exactly one artifact was returned. Count requirements survive serialization and receipt restoration. Existing single-output results and uncounted music receipts retain their legacy serialized shape. [Mureka generation](https://wavespeed.ai/docs/docs-api/mureka-ai/mureka-v7.6/generate-song)
+Completed sound and music results expose `AudioResponse::audios()` in provider order. For a single-artifact workflow, use `single_audio()?`, which checks that exactly one artifact was returned. Count requirements survive serialization and receipt restoration. Every audio result serializes the output list as `audios`, including a single track. [Mureka generation](https://wavespeed.ai/docs/docs-api/mureka-ai/mureka-v7.6/generate-song)
 
 ### Audio source and references
 
@@ -685,16 +713,16 @@ use modelcogs::{ModelError, Submission, audio::generation::AudioResponse};
 use modelcogs::registry::ProviderRegistry;
 
 async fn adapt(source: AudioData) -> Result<Submission<AudioResponse>, ModelError> {
-    let registry = ProviderRegistry::with_builtins()
+    let registry = ProviderRegistry::with_builtin_transports()
         .with_music_translator(
             "fal:///fal-ai/ace-step/audio-to-audio",
             MusicTranslator::edit("tags", "audio_url").with_lyrics("lyrics"),
         )?;
-    let request = MusicRequest::new("soft piano, acoustic".into())
+    let request = MusicRequest::new("soft piano, acoustic")
         .with_input(AudioInput::AudioToAudio { audio: source })
         .with_lyrics("रात ढले\nहम चलें")
         .with_provider_config(serde_json::json!({"original_tags": "pop"}));
-    registry.music("fal:///fal-ai/ace-step/audio-to-audio", MusicOptions::default())
+    registry.music_with("fal:///fal-ai/ace-step/audio-to-audio", MusicOptions::default())
         .await?.submit(&request).await
 }
 ```
@@ -703,7 +731,7 @@ async fn adapt(source: AudioData) -> Result<Submission<AudioResponse>, ModelErro
 
 Register a compatible image or video translator with a shared resolution mapping, for example `CanvasMapping::default().with_aspect_ratio("aspect_ratio").with_resolution_tiers("resolution", ["480p", "720p", "1080p"])`. The application chooses the supported tier labels for the model. For an exact width-height array, use `with_exact_size("canvas_size", SizeEncoding::Array)`.
 
-The same registry supports `SpeechTranslator::synthesize` or `SpeechTranslator::convert`, `SoundTranslator::generate` or `SoundTranslator::edit`, `MusicTranslator::generate` or `MusicTranslator::edit`, and `SttTranslator::transcribe`. Register them through `with_speech_translator`, `with_sound_translator`, `with_music_translator` or `with_stt_translator`. Built-in audio translation transports are fal and WaveSpeed for all four, and OpenRouter for speech, sound and transcription. OpenRouter’s speech endpoint accepts text input.
+The same registry supports `SpeechTranslator::synthesize` or `SpeechTranslator::convert`, `SoundTranslator::generate` or `SoundTranslator::edit`, `MusicTranslator::generate` or `MusicTranslator::edit`, and `TranscriptionTranslator::transcribe`. Register them through `with_speech_translator`, `with_sound_translator`, `with_music_translator` or `with_transcription_translator`. Built-in audio translation transports are fal and WaveSpeed for all four, and OpenRouter for speech, sound and transcription. OpenRouter’s speech endpoint accepts text input.
 
 Music mappings declare the duration semantics with `with_duration` (target), `with_duration_milliseconds`, `with_max_duration`, or `with_prompt_duration`. Sound and music also support `AudioInput::ImageToAudio` and `AudioInput::VideoToAudio` through `from_image` and `from_video`. Speech mappings support a scoped target recording using `with_voice_reference` and an exact transcript using `with_reference_text`. Both speech and transcription translators accept explicit language vocabulary mappings with `with_language_map`. Preflight rejects unsupported roles, field collisions and incompatible duration semantics before dispatch. Existing saved sound and music requests restore with the default text input, no references and no typed lyrics. Use the updated reader for requests carrying these new fields.
 
@@ -729,7 +757,7 @@ Built-in Krea and Replicate image and video clients accept application translato
 
 ### Model catalogues
 
-`ProviderRegistry::with_builtins()` enables built-in transports. Load the built-in catalogue for historical model contracts and an application catalogue for the models your application selects.
+`ProviderRegistry::with_builtin_transports()` enables built-in transports. Load the built-in catalogue for historical model contracts and an application catalogue for the models your application selects.
 
 ```rust
 use modelcogs::catalog::{ModelCatalog, ModelEntry};
@@ -745,10 +773,10 @@ async fn client() -> Result<modelcogs::video::VideoClient, ModelError> {
                 .with_canvas(CanvasMapping::default().with_aspect_ratio("aspect_ratio")),
         )?
         .with_model(ModelEntry::new("wavespeed:///studio/animate").with_translator("animate"))?;
-    let providers = ProviderRegistry::with_builtins()
+    let providers = ProviderRegistry::with_builtin_transports()
         .with_catalog(&ModelCatalog::builtin())?
         .with_catalog(&catalogue)?;
-    providers.video("wavespeed:///studio/animate", VideoOptions::default()).await
+    providers.video_with("wavespeed:///studio/animate", VideoOptions::default()).await
 }
 ```
 
@@ -795,7 +823,7 @@ use modelcogs::video::{VideoClient, VideoOptions, VideoTranslator};
 use modelcogs::ModelError;
 
 async fn video(url: &str) -> Result<VideoClient, ModelError> {
-    let registry = ProviderRegistry::with_builtins()
+    let registry = ProviderRegistry::with_builtin_transports()
         .with_video_translator(
             "wavespeed:///**/image-to-video",
             VideoTranslator::frames("image", "last_image").with_duration("duration"),
@@ -809,7 +837,7 @@ async fn video(url: &str) -> Result<VideoClient, ModelError> {
             "fal:///studio/**/edit",
             ImageTranslator::compose("image_urls").with_count("num_images"),
         )?;
-    registry.video(url, VideoOptions::default()).await
+    registry.video_with(url, VideoOptions::default()).await
 }
 ```
 
@@ -823,7 +851,7 @@ use modelcogs::video::VideoTranslator;
 use modelcogs::ModelError;
 
 fn providers() -> Result<ProviderRegistry, ModelError> {
-    ProviderRegistry::with_builtins()
+    ProviderRegistry::with_builtin_transports()
         .with_video_translator_if(
             "fal:///studio/**",
             |id| id != "studio/special",
@@ -841,8 +869,8 @@ Only a matching pattern applies translator path validation, which runs before an
 | Registration (also available with the `_if` suffix) | Built-in transports |
 | --- | --- |
 | `with_image_translator`, `with_video_translator` | fal, OpenRouter, WaveSpeed, Krea, Replicate |
-| `with_tts_translator`, `with_sound_translator` | fal, OpenRouter, WaveSpeed |
-| `with_stt_translator` | fal, WaveSpeed, OpenRouter |
+| `with_speech_translator`, `with_sound_translator` | fal, OpenRouter, WaveSpeed |
+| `with_transcription_translator` | fal, WaveSpeed, OpenRouter |
 | `with_music_translator` | fal, WaveSpeed |
 
 Use `VideoTranslator::animate` for one opening frame, `motion_transfer` for a character image and driving video, and `extend` for an existing clip. The duration of an extension is the length of the appended segment. `dialogue_image` and `dialogue_video` map the positional tracks and declared playback order in `VideoInput::DialogueToVideo`. They validate the track count and order. Flat presets accept controls only when explicitly bound.
@@ -886,7 +914,7 @@ use modelcogs::{ErrorKind, ModelError};
 use serde_json::json;
 
 fn checked_video() -> Result<ProviderRegistry, ModelError> {
-    ProviderRegistry::with_builtins().with_video_translator(
+    ProviderRegistry::with_builtin_transports().with_video_translator(
         "fal:///studio/**/animate",
         |model: &str, request: &VideoRequest, fields: &mut InputFields| {
             if fields.get_native("tier") == Some(&json!("preview"))
@@ -909,7 +937,7 @@ fn checked_video() -> Result<ProviderRegistry, ModelError> {
 Implement `modelcogs::registry::ProviderFactory<O>` for the capability's options type. The associated `Client` must match that capability. A factory can implement several pairs, and each pair is registered independently.
 
 - `ProviderRegistry::new()` starts empty. Only explicitly registered pairs are enabled.
-- `ProviderRegistry::with_builtins()` supplies ModelCogs’ default capability factories. An explicit factory replaces one provider and capability pair, even if ModelCogs has no default for that pair.
+- `ProviderRegistry::with_builtin_transports()` supplies ModelCogs’ default capability factories. An explicit factory replaces one provider and capability pair, even if ModelCogs has no default for that pair.
 - A duplicate binding fails. A rejected request never retries through a different factory. Standalone `Options::create` continues to use ModelCogs’ defaults.
 
 | Register with | Options | Client |
@@ -918,8 +946,8 @@ Implement `modelcogs::registry::ProviderFactory<O>` for the capability's options
 | `with_embeddings_factory` | `EmbeddingOptions` | `EmbeddingClient` |
 | `with_image_factory` | `ImageOptions` | `ImageClient` |
 | `with_video_factory` | `VideoOptions` | `VideoClient` |
-| `with_tts_factory` | `TtsOptions` | `TtsClient` |
-| `with_stt_factory` | `SttOptions` | `SttClient` |
+| `with_speech_factory` | `SpeechOptions` | `SpeechClient` |
+| `with_transcription_factory` | `TranscriptionOptions` | `TranscriptionClient` |
 | `with_sound_factory` | `SoundOptions` | `SoundClient` |
 | `with_music_factory` | `MusicOptions` | `MusicClient` |
 | `with_voice_design_factory` | `VoiceDesignOptions` | `VoiceDesignClient` |
@@ -956,7 +984,7 @@ impl ProviderFactory<VideoOptions> for Forward {
 }
 
 fn registry() -> Result<ProviderRegistry, ModelError> {
-    ProviderRegistry::with_builtins().with_video_factory(Provider::Fal, Forward)
+    ProviderRegistry::with_builtin_transports().with_video_factory(Provider::Fal, Forward)
 }
 ```
 
@@ -964,7 +992,7 @@ Set `ACCEPTS_TRANSLATORS` only if the factory forwards or consumes the selected 
 
 ### Factory registration examples
 
-Use `ProviderRegistry::with_builtins()` to enable transports and `with_catalog(&ModelCatalog::builtin())` to add compatibility mappings. Standalone options select applicable built-in bindings when the default feature is enabled. Restore queued jobs using the original provider, model, account and endpoint. Preserve the operation and response details from the receipt.
+Use `ProviderRegistry::with_builtin_transports()` to enable transports and `with_catalog(&ModelCatalog::builtin())` to add compatibility mappings. Standalone options select applicable built-in bindings when the default feature is enabled. Restore queued jobs using the original provider, model, account and endpoint. Preserve the operation and response details from the receipt.
 
 For example, a test can intercept LLM construction on every built-in scheme, including aliases such as `claude` through `Provider::Anthropic`. No other capabilities are enabled.
 
@@ -1004,8 +1032,8 @@ async fn music_client() -> Result<MusicClient, ModelError> {
         .expect("built-in music contract");
     let entry = ModelEntry::new(target).with_translator(&reference.translators()[0]);
     let catalogue = catalogue.with_model(entry)?;
-    let registry = ProviderRegistry::with_builtins().with_catalog(&catalogue)?;
-    registry.music(target, MusicOptions::default()).await
+    let registry = ProviderRegistry::with_builtin_transports().with_catalog(&catalogue)?;
+    registry.music_with(target, MusicOptions::default()).await
 }
 ```
 
@@ -1017,26 +1045,26 @@ Each capability has a concrete client and a public backend trait. Implement the 
 
 ```rust
 use modelcogs::{ModelError, Submission};
-use modelcogs::audio::tts::{TtsBackend, TtsClient, TtsRequest, TtsResponse};
+use modelcogs::audio::speech::{SpeechBackend, SpeechClient, SpeechRequest, SpeechResponse};
 
 // A test backend that serves a prerecorded WAV fixture.
 struct RecordedSpeech(Vec<u8>);
 
-impl TtsBackend for RecordedSpeech {
-    async fn submit(&self, _: &TtsRequest) -> Result<Submission<TtsResponse>, ModelError> {
-        let audio = TtsResponse::new("audio/wav".into(), self.0.clone());
+impl SpeechBackend for RecordedSpeech {
+    async fn submit(&self, _: &SpeechRequest, _: &http::HeaderMap) -> Result<Submission<SpeechResponse>, ModelError> {
+        let audio = SpeechResponse::new("audio/wav".into(), self.0.clone());
         Ok(Submission::Complete(audio))
     }
 }
 
-fn test_client(wav: Vec<u8>) -> TtsClient {
-    TtsClient::from_backend(RecordedSpeech(wav))
+fn test_client(wav: Vec<u8>) -> SpeechClient {
+    SpeechClient::from_backend(RecordedSpeech(wav))
 }
 ```
 
 A direct speech backend can use the default unsupported `poll` implementation. A queued backend implements `poll`, validates that the receipt belongs to its provider, model and operation, and preserves the difference between a failed check and a confirmed job failure.
 
-A custom HTTP backend can implement its trait’s `*_with_headers` operations to receive the validated `http::HeaderMap`. Read only the metadata for the selected outbound request, stop on redirects, and keep header values out of logs and diagnostics. The default implementation returns `UnsupportedCapability` before dispatch.
+Each backend operation receives a borrowed `http::HeaderMap`. Ordinary calls receive an empty map. Override the relevant support method, such as `supports_submit_headers`, to accept caller-supplied headers. Send them only with the selected request and stop on redirects. The client rejects annotated calls before dispatch when the backend lacks support. See the [custom embedding provider](examples/custom_provider.rs) for a complete factory and backend.
 
 ### Script an orchestration workflow
 
@@ -1056,10 +1084,13 @@ async fn mock_workflow() -> Result<(), ModelError> {
         .build()?;
 
     let providers = mock.registry()?;
-    let client = providers.video(MODEL, VideoOptions::default()).await?;
-    let receipt = client.submit(&VideoRequest::default()).await?;
-    client.poll(&receipt).await?;
-    client.poll(&receipt).await?;
+    let client = providers.video(MODEL).await?;
+    let receipt = client.submit(&VideoRequest::new("Train in fog", VideoInput::TextToVideo))
+        .await?
+        .into_receipt()
+        .ok_or_else(|| ModelError::new(modelcogs::ErrorKind::InvalidResponse, "expected a queued video"))?;
+    assert!(matches!(client.poll(&receipt).await?, JobStatus::Running { .. }));
+    assert!(matches!(client.poll(&receipt).await?, JobStatus::Succeeded(_)));
     mock.verify()?;
     Ok(())
 }
@@ -1067,19 +1098,19 @@ async fn mock_workflow() -> Result<(), ModelError> {
 
 Inject `mock.registry()?` into the same application workflow used in production. The mock registry enables scripted factories without enabling built-in transports. Standalone `Options::create` uses the ordinary built-in registry, so workflow tests should construct clients through the injected registry. Script model locators are bare URLs; registry client construction continues to validate URL controls.
 
-Pass the ordinary typed response to an operation such as `llm(MODEL).execute(response)`, `image(MODEL).generate_image(response)` or `speech(MODEL).submit(response)`. The latter scripts an immediate `Submission::Complete`. For capabilities that support both delivery forms, `submit_receipt(receipt)` scripts a concrete queued acknowledgement. Video's `submit(receipt)` scripts its usual receipt return value. Use `job(id)` for a submission with an automatically bound receipt followed by any number of status observations; `running()` emits one running status, `poll(reply)` accepts arbitrary statuses or read errors, `succeeds(output)` and `failed(error)` end the job script, and `finish()` completes it with any preceding observations. A job with no observations scripts submission only. `succeeds(output)` fills known missing provider metadata and, for fal and queued-media providers, the request ID from the scripted receipt. Queued-media responses also retain their bound model. Explicit metadata, including reported zero cost, is preserved. Individually script `poll(id, reply)` when testing an existing or restored receipt or when exact response metadata (including deliberate absence) is required. Blank job and billing identifiers and invalid external billing schemes fail during scenario construction.
+Pass the ordinary typed response to an operation such as `llm(MODEL).execute(response)`, `image(MODEL).generate_and_wait(response)` or `speech(MODEL).submit(response)`. The latter scripts an immediate `Submission::Complete`. For capabilities that support both delivery forms, `submit_receipt(receipt)` scripts a concrete queued acknowledgement. Video's `submit(receipt)` scripts its usual receipt return value. Use `job(id)` for a submission with an automatically bound receipt followed by any number of status observations; `running()` emits one running status, `poll(reply)` accepts arbitrary statuses or read errors, `succeeds(output)` and `failed(error)` end the job script, and `finish()` completes it with any preceding observations. A job with no observations scripts submission only. `succeeds(output)` fills known missing provider metadata and, for fal and queued-media providers, the request ID from the scripted receipt. Queued-media responses also retain their bound model. Explicit metadata, including reported zero cost, is preserved. Individually script `poll(id, reply)` when testing an existing or restored receipt or when exact response metadata (including deliberate absence) is required. Blank job and billing identifiers and invalid external billing schemes fail during scenario construction.
 
 Expectations execute in order by default. Use `unordered(|s| ...)` for independent calls or complete queued jobs, with `branch(|b| ...)` for an ordered chain spanning multiple operations or capabilities. A queued job is one ordered branch, so its polls become eligible only after the acknowledgement and preceding polls. Branches can contain nested unordered groups; a group completes when every branch finishes.
 
-Wrap a response in `Reply::ok(response)` to add pure typed request predicates or timing controls. For example, `image(MODEL).generate_image(Reply::ok(response).matching("two references", |r: &ImageRequest| r.references().len() == 2))`. Use `matching_headers` for explicitly supplied headers, `Reply::error(error)` for an operation failure, `Reply::cancelled()` for an invocation expected to remain pending until dropped, and `after(Duration::from_secs(5))` to delay an asynchronous completion. Tokio's paused clock can exercise deadlines without elapsed wall time. On a job script, `matching`, `matching_headers` and `after` configure its submission; individual poll replies can have their own checks and delays. Use `matching_url(description, predicate)` on any model-bound reply to distinguish resolved endpoints or accounts. On a job script, the same locator predicate applies to the submission and every poll, including after registry reconstruction. Locator credentials are excluded from the call trace. Unexpected cancellation fails verification. Synchronous token estimates reject timing controls.
+Wrap a response in `Reply::ok(response)` to add pure typed request predicates or timing controls. For example, `image(MODEL).generate_and_wait(Reply::ok(response).matching("two references", |r: &ImageRequest| r.references().len() == 2))`. Use `matching_headers` for explicitly supplied headers, `Reply::error(error)` for an operation failure, `Reply::cancelled()` for an invocation expected to remain pending until dropped, and `after(Duration::from_secs(5))` to delay an asynchronous completion. Tokio's paused clock can exercise deadlines without elapsed wall time. On a job script, `matching`, `matching_headers` and `after` configure its submission; individual poll replies can have their own checks and delays. Use `matching_url(description, predicate)` on any model-bound reply to distinguish resolved endpoints or accounts. On a job script, the same locator predicate applies to the submission and every poll, including after registry reconstruction. Locator credentials are excluded from the call trace. Unexpected cancellation fails verification. Synchronous token estimates reject timing controls.
 
 Use `open(())`, `open(Reply::ok(()).matching(...).matching_url(...))` or `open(Reply::error(error))` to expect client construction, validate resolved options and the model locator, or exercise provider fallback. Opening clients remains optional for a capability until the scenario explicitly scripts that capability's construction. Once enabled, each open must match an expectation. Model-specific `validate_with` rules are optional and do not consume scripted operations. Image validation receives an `ImagePlan` including reference counts in pending plans. Register application translators using the same registry methods as in production; the selected translator runs in pure preflight and payload modes. Explicit native video inputs bypass portable mapping.
 
 Every scripted response is consumed once. Unexpected or ambiguous calls fail and are recorded even if the application handles the error. Call `mock.verify()` explicitly after execution. Use `mock.calls()?` to read the invocation trace without media or header contents. Reconstructing the registry retains scenario progress for receipt restoration tests, including request-derived image, music and voice recovery context.
 
-For LLM streaming, pass `ScriptedStream::new(events)?` to `execute_stream`, with provisional events followed by one terminal event. Use `ScriptedStream::cancelled(events)?` for an expected dropped stream after specified provisional events. Use `ScriptedStream::stalled(events)?` to emit the provisional events and then wait indefinitely, allowing an application to exercise a timeout on its next event. All forms can also be wrapped in `Reply::ok` to add checks or timing at stream construction.
+For LLM streaming, pass `ScriptedStream::new(events)?` to `stream`, with provisional events followed by one terminal event. Use `ScriptedStream::cancelled(events)?` for an expected dropped stream after specified provisional events. Use `ScriptedStream::stalled(events)?` to emit the provisional events and then wait indefinitely, allowing an application to exercise a timeout on its next event. All forms can also be wrapped in `Reply::ok` to add checks or timing at stream construction.
 
-For billing, use `providers.fetch_provider_cost(&response).await?`. Reported costs, including zero, are returned before any lookup. Script a lookup with `billing(Provider::Fal, "request-id", None)`, an explicit charge, or a `Reply::error(error)`. Production registries can use the same registry method or register a custom `BillingBackend`. Standalone response billing retains its built-in behavior.
+For billing, use `providers.fetch_provider_cost(&response).await?`. Reported costs, including zero, are returned before any lookup. Script a lookup with `billing(Provider::Fal, "request-id", None)`, an explicit charge, or a `Reply::error(error)`. Production registries can use the same registry method or register a custom `BillingBackend`.
 
 For explicit hosted media upload, use `providers.upload_media(model_url, mime_type, bytes).await?`. The built-in registry supports WaveSpeed, while an application may register a `MediaUploadBackend` for its own provider. Script it using `upload_media(model_url, Reply::ok(hosted_url).matching_upload(description, predicate))`. The standalone `modelcogs::wavespeed::upload` convenience function retains its ordinary behavior. Webhook authentication can be scripted with `webhook(binding, job_id)` or a detailed reply.
 
@@ -1097,15 +1128,15 @@ To select a custom backend by URL, register its [typed factory](#register-a-prov
 
 ```rust
 use modelcogs::{Provider, ModelError};
-use modelcogs::audio::tts::{TtsClient, TtsOptions};
+use modelcogs::audio::speech::{SpeechClient, SpeechOptions};
 use modelcogs::registry::{ProviderFactory, ProviderRegistry};
 
 async fn studio_speech(
-    factory: impl ProviderFactory<TtsOptions, Client = TtsClient> + 'static,
-) -> Result<TtsClient, ModelError> {
-    let providers = ProviderRegistry::with_builtins()
-        .with_tts_factory(Provider::External("studio".into()), factory)?;
-    providers.tts("studio:///narrator", TtsOptions::default()).await
+    factory: impl ProviderFactory<SpeechOptions, Client = SpeechClient> + 'static,
+) -> Result<SpeechClient, ModelError> {
+    let providers = ProviderRegistry::with_builtin_transports()
+        .with_speech_factory(Provider::External("studio".into()), factory)?;
+    providers.speech_with("studio:///narrator", SpeechOptions::default()).await
 }
 ```
 

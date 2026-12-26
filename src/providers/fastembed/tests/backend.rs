@@ -1,5 +1,5 @@
 use super::*;
-use crate::embeddings::EmbedTaskType;
+use crate::embeddings::EmbeddingTaskType;
 use crate::embeddings::FastEmbedOptions;
 use std::path::Path;
 
@@ -51,7 +51,7 @@ async fn offline_fixture_inference_and_truncation() {
         .create("fastembed:///BGESmallENV15?base_url=http://127.0.0.1:1")
         .await
         .unwrap();
-    let request = EmbedRequest::batch(["hello world".into(), "world".into()]);
+    let request = EmbeddingRequest::batch(["hello world", "world"]);
     assert_eq!(
         client
             .with_provider_header("X-Work", "offline-inference")
@@ -71,7 +71,7 @@ async fn offline_fixture_inference_and_truncation() {
             .all(|v| v.len() == 384 && v.iter().all(|x| x.is_finite()))
     );
     assert!(response.usage.is_none() && response.provider_model.is_none());
-    let request = EmbedRequest::new("hello world hello world");
+    let request = EmbeddingRequest::new("hello world hello world");
     assert_eq!(
         client.embed(&request).await.unwrap_err().kind(),
         ErrorKind::Validation
@@ -104,31 +104,34 @@ async fn offline_missing_artifacts_never_contact_endpoint() {
 #[test]
 fn retrieval_and_settings_matrix() {
     let model = EmbeddingModel::BGESmallENV15;
-    let raw = EmbedRequest::new("hello");
+    let raw = EmbeddingRequest::new("hello");
     assert_eq!(fixture_prepare(&model, &raw).unwrap(), vec!["hello"]);
-    let query = raw.clone().with_task_type(EmbedTaskType::RetrievalQuery);
+    let query = raw
+        .clone()
+        .with_task_type(EmbeddingTaskType::RetrievalQuery);
     assert_eq!(
         fixture_prepare(&model, &query).unwrap(),
         vec!["Represent this sentence for searching relevant passages: hello"]
     );
     assert_eq!(
-        fixture_prepare(&model, &query.with_instructions("Find:".into())).unwrap(),
+        fixture_prepare(&model, &query.with_instructions("Find:")).unwrap(),
         vec!["Find: hello"]
     );
     assert_eq!(
         fixture_prepare(
             &model,
-            &raw.clone().with_task_type(EmbedTaskType::RetrievalDocument)
+            &raw.clone()
+                .with_task_type(EmbeddingTaskType::RetrievalDocument)
         )
         .unwrap(),
         vec!["hello"]
     );
     for request in [
-        raw.clone().with_task_type(EmbedTaskType::Clustering),
+        raw.clone().with_task_type(EmbeddingTaskType::Clustering),
         raw.clone().with_output_dimensionality(2),
         raw.clone()
-            .with_task_type(EmbedTaskType::RetrievalDocument)
-            .with_title("title".into()),
+            .with_task_type(EmbeddingTaskType::RetrievalDocument)
+            .with_title("title"),
         raw.clone()
             .with_provider_config(serde_json::json!({"batch_size":1})),
     ] {
@@ -138,7 +141,7 @@ fn retrieval_and_settings_matrix() {
     assert!(
         fixture_prepare(
             &EmbeddingModel::AllMiniLML6V2,
-            &raw.with_task_type(EmbedTaskType::RetrievalQuery)
+            &raw.with_task_type(EmbeddingTaskType::RetrievalQuery)
         )
         .is_err()
     );
@@ -159,12 +162,12 @@ async fn concurrency_and_cancellation_keep_session_usable() {
     let first = client.clone();
     let handle = tokio::spawn(async move {
         first
-            .embed(&EmbedRequest::batch(vec!["hello world".into(); 2048]))
+            .embed(&EmbeddingRequest::batch(vec!["hello world"; 2048]))
             .await
     });
     tokio::task::yield_now().await;
     handle.abort();
-    let request = EmbedRequest::new("hello");
+    let request = EmbeddingRequest::new("hello");
     let (a, b, _) = tokio::join!(
         client.embed(&request),
         client.embed(&request),
@@ -195,7 +198,7 @@ async fn inference_keeps_executor_responsive() {
     let complete = done.clone();
     let task = tokio::spawn(async move {
         let result = client
-            .embed(&EmbedRequest::batch(vec!["hello world".into(); 32768]))
+            .embed(&EmbeddingRequest::batch(vec!["hello world"; 32768]))
             .await;
         complete.store(true, Ordering::SeqCst);
         result
@@ -219,7 +222,7 @@ async fn inference_keeps_executor_responsive() {
 
 fn fixture_prepare(
     model: &EmbeddingModel,
-    request: &EmbedRequest,
+    request: &EmbeddingRequest,
 ) -> Result<Vec<String>, ModelError> {
     let policy = (*model == EmbeddingModel::BGESmallENV15).then(|| {
         crate::embeddings::EmbeddingTranslator::default().with_retrieval(

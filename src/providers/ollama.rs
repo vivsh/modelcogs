@@ -13,7 +13,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::embeddings::{
-    EmbedRequest, EmbedResponse, EmbeddingBackend, EmbeddingClient, EmbeddingOptions,
+    EmbeddingBackend, EmbeddingClient, EmbeddingOptions, EmbeddingRequest, EmbeddingResponse,
 };
 
 use crate::llm::{
@@ -85,20 +85,21 @@ pub fn new_embedding_client(
         api_key: optional_api_key(url, "OLLAMA_API_KEY"),
         base_url: configured_base_url(url, DEFAULT_BASE_URL),
         model: url.model.clone(),
-        options: LlmOptions::default().with_provider_config_opt(options.provider_config),
+        options: LlmOptions {
+            provider_config: options.provider_config,
+            ..LlmOptions::default()
+        },
         url: url.clone(),
         embedding_translator: options.translator,
     }))
 }
 
 impl LlmBackend for OllamaClient {
-    async fn execute_stream<'a>(
-        &'a self,
-        messages: &[Message],
-    ) -> Result<crate::llm::LlmStream<'a>, ModelError> {
-        LlmBackend::execute_stream_with_headers(self, messages, &::http::HeaderMap::new()).await
+    fn supports_stream_headers(&self) -> bool {
+        true
     }
-    async fn execute_stream_with_headers<'a>(
+
+    async fn stream<'a>(
         &'a self,
         messages: &[Message],
         headers: &::http::HeaderMap,
@@ -137,11 +138,11 @@ impl LlmBackend for OllamaClient {
             })
     }
 
-    /// Dispatches a validated request and rejects token-limited output before interpreting it.
-    async fn execute(&self, messages: &[Message]) -> Result<LlmResponse, ModelError> {
-        LlmBackend::execute_with_headers(self, messages, &::http::HeaderMap::new()).await
+    fn supports_execute_headers(&self) -> bool {
+        true
     }
-    async fn execute_with_headers(
+
+    async fn execute(
         &self,
         messages: &[Message],
         headers: &::http::HeaderMap,
@@ -185,14 +186,15 @@ impl LlmBackend for OllamaClient {
 }
 
 impl EmbeddingBackend for OllamaClient {
-    async fn embed(&self, request: &EmbedRequest) -> Result<EmbedResponse, ModelError> {
-        EmbeddingBackend::embed_with_headers(self, request, &::http::HeaderMap::new()).await
+    fn supports_embed_headers(&self) -> bool {
+        true
     }
-    async fn embed_with_headers(
+
+    async fn embed(
         &self,
-        request: &EmbedRequest,
+        request: &EmbeddingRequest,
         headers: &::http::HeaderMap,
-    ) -> Result<EmbedResponse, ModelError> {
+    ) -> Result<EmbeddingResponse, ModelError> {
         use crate::embeddings::contract as embedding;
         let input = self
             .embedding_translator
@@ -504,10 +506,7 @@ fn map_response(response: Value, options: &LlmOptions) -> Result<LlmResponse, Mo
                     &response,
                 )
             })?;
-        LlmOutput::Output(decode_ollama_output(
-            strip_thinking(text),
-            options.wants_json_output(),
-        )?)
+        decode_ollama_output(strip_thinking(text), options.wants_json_output())?
     } else {
         LlmOutput::ToolCalls {
             text: message
@@ -539,17 +538,18 @@ fn response_metadata(response: &Value) -> Value {
 }
 
 /// Preserves valid JSON verbatim in value form and explains failures after legacy markdown repair.
-fn decode_ollama_output(text: &str, wants_json_output: bool) -> Result<Value, ModelError> {
+fn decode_ollama_output(text: &str, wants_json_output: bool) -> Result<LlmOutput, ModelError> {
     if !wants_json_output {
         return decode_output_text(text, false);
     }
     if let Ok(value) = serde_json::from_str(strip_json_code_fence(text).unwrap_or(text)) {
-        return Ok(value);
+        return Ok(LlmOutput::Json(value));
     }
 
     let sanitized = sanitize_json_markdown(text);
     parse_json_output(sanitized.as_ref())
         .map(strip_markdown_json_keys)
+        .map(LlmOutput::Json)
         .map_err(|cause| {
             ModelError::new(
                 crate::core::ErrorKind::Deserialize,

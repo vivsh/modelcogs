@@ -63,8 +63,8 @@ async fn uncertain_paid_submission_restores_accepted_receipt_without_resubmissio
             .matching(
                 "restored status and result endpoints",
                 move |receipt: &JobReceipt| {
-                    receipt.status_url.as_deref() == Some(status_url)
-                        && receipt.response_url.as_deref() == Some(response_url)
+                    receipt.status_url() == Some(status_url)
+                        && receipt.response_url() == Some(response_url)
                 },
             )
             .matching_url("original model locator", |url| {
@@ -86,10 +86,16 @@ async fn uncertain_paid_submission_restores_accepted_receipt_without_resubmissio
 
     let registry = scenario.registry().unwrap();
     let client = registry
-        .video(FAL_VIDEO, VideoOptions::default())
+        .video_with(FAL_VIDEO, VideoOptions::default())
         .await
         .unwrap();
-    let error = client.submit(&VideoRequest::default()).await.unwrap_err();
+    let error = client
+        .submit(&VideoRequest::new(
+            "",
+            modelcogs::video::VideoInput::TextToVideo,
+        ))
+        .await
+        .unwrap_err();
     assert_eq!(error.kind(), ErrorKind::AcceptanceUnknown);
     assert_eq!(error.provider(), Some(&Provider::Fal));
     let body = error.response_body().unwrap();
@@ -102,16 +108,17 @@ async fn uncertain_paid_submission_restores_accepted_receipt_without_resubmissio
         Provider::Fal,
         "fixture/paid-video".into(),
         JobOperation::Video,
-    );
-    receipt.status_url = accepted["status_url"].as_str().map(str::to_owned);
-    receipt.response_url = accepted["response_url"].as_str().map(str::to_owned);
+    )
+    .unwrap();
+    receipt = receipt.with_status_url(accepted["status_url"].as_str().map(str::to_owned));
+    receipt = receipt.with_response_url(accepted["response_url"].as_str().map(str::to_owned));
     let saved = serde_json::to_vec(&receipt).unwrap();
     drop(client);
     drop(registry);
 
     let registry = scenario.registry().unwrap();
     let client = registry
-        .video(FAL_VIDEO, VideoOptions::default())
+        .video_with(FAL_VIDEO, VideoOptions::default())
         .await
         .unwrap();
     let restored: JobReceipt = serde_json::from_slice(&saved).unwrap();
@@ -160,20 +167,20 @@ async fn concurrent_same_model_same_job_id_disambiguates_endpoints_and_restored_
 
     let registry = scenario.registry().unwrap();
     let a = registry
-        .video(&route_a, VideoOptions::default())
+        .video_with(&route_a, VideoOptions::default())
         .await
         .unwrap();
     let b = registry
-        .video(&route_b, VideoOptions::default())
+        .video_with(&route_b, VideoOptions::default())
         .await
         .unwrap();
-    let request = VideoRequest::default();
+    let request = VideoRequest::new("", modelcogs::video::VideoInput::TextToVideo);
     let (a_receipt, b_receipt) = tokio::join!(a.submit(&request), b.submit(&request));
-    let a_receipt = a_receipt.unwrap();
-    let b_receipt = b_receipt.unwrap();
+    let a_receipt = a_receipt.unwrap().into_receipt().unwrap();
+    let b_receipt = b_receipt.unwrap().into_receipt().unwrap();
     // The issuing provider, model and ID are intentionally identical across accounts.
-    assert_eq!(a_receipt.id, b_receipt.id);
-    assert_eq!(a_receipt.provider_model, b_receipt.provider_model);
+    assert_eq!(a_receipt.id(), b_receipt.id());
+    assert_eq!(a_receipt.provider_model(), b_receipt.provider_model());
     let saved_a = serde_json::to_vec(&a_receipt).unwrap();
     let saved_b = serde_json::to_vec(&b_receipt).unwrap();
     drop(a);
@@ -182,11 +189,11 @@ async fn concurrent_same_model_same_job_id_disambiguates_endpoints_and_restored_
 
     let registry = scenario.registry().unwrap();
     let a = registry
-        .video(&route_a, VideoOptions::default())
+        .video_with(&route_a, VideoOptions::default())
         .await
         .unwrap();
     let b = registry
-        .video(&route_b, VideoOptions::default())
+        .video_with(&route_b, VideoOptions::default())
         .await
         .unwrap();
     let ra: JobReceipt = serde_json::from_slice(&saved_a).unwrap();
@@ -215,14 +222,14 @@ async fn concurrent_same_model_same_job_id_disambiguates_endpoints_and_restored_
         .unwrap();
     let registry = strict.registry().unwrap();
     let a = registry
-        .video(&route_a, VideoOptions::default())
+        .video_with(&route_a, VideoOptions::default())
         .await
         .unwrap();
     let b = registry
-        .video(&route_b, VideoOptions::default())
+        .video_with(&route_b, VideoOptions::default())
         .await
         .unwrap();
-    let receipt = a.submit(&request).await.unwrap();
+    let receipt = a.submit(&request).await.unwrap().into_receipt().unwrap();
     assert!(
         b.poll(&receipt)
             .await
@@ -250,7 +257,7 @@ async fn stalled_partial_stream_times_out_while_other_work_completes_then_releas
         .unordered(|s| {
             s.branch(|b| {
                 b.llm(LLM)
-                    .execute_stream(
+                    .stream(
                         ScriptedStream::stalled([LlmEvent::TextDelta {
                             text: "partial".into(),
                         }])
@@ -259,11 +266,11 @@ async fn stalled_partial_stream_times_out_while_other_work_completes_then_releas
                     .llm(LLM)
                     .execute(LlmResponse::new(
                         Provider::OpenRouter,
-                        LlmOutput::Output("recovered".into()),
+                        LlmOutput::Text("recovered".into()),
                     ))
             })
             .image(IMAGE)
-            .generate_image(ImageResponse::new(vec![
+            .generate_and_wait(ImageResponse::new(vec![
                 modelcogs::images::ImageData::Url {
                     url: "https://media.example/portrait.png".into(),
                 },
@@ -273,21 +280,21 @@ async fn stalled_partial_stream_times_out_while_other_work_completes_then_releas
         .unwrap();
 
     let registry = scenario.registry().unwrap();
-    let llm = registry.llm(LLM, LlmOptions::default()).await.unwrap();
+    let llm = registry.llm_with(LLM, LlmOptions::default()).await.unwrap();
     let image = registry
-        .image(IMAGE, ImageOptions::default())
+        .image_with(IMAGE, ImageOptions::default())
         .await
         .unwrap();
     let messages = [Message::user("story")];
-    let mut stream = llm.execute_stream(&messages).await.unwrap();
+    let mut stream = llm.stream(&messages).await.unwrap();
     let first = stream.next().await.unwrap().unwrap();
     assert!(matches!(first, LlmEvent::TextDelta { text } if text == "partial"));
 
     let start = tokio::time::Instant::now();
-    let image_request = ImageRequest::new("portrait".into());
+    let image_request = ImageRequest::new("portrait");
     let (timeout, image_result) = tokio::join!(
         tokio::time::timeout(Duration::from_secs(5), stream.next()),
-        image.generate_image(&image_request)
+        image.generate_and_wait(&image_request)
     );
     assert!(image_result.is_ok());
     assert!(timeout.is_err());
@@ -302,7 +309,7 @@ async fn stalled_partial_stream_times_out_while_other_work_completes_then_releas
     // Timing out a single next() future does not release the underlying stream.
     drop(stream);
     assert!(
-        matches!(llm.execute(&messages).await.unwrap().output, LlmOutput::Output(output) if output == json!("recovered"))
+        matches!(llm.execute(&messages).await.unwrap().output, LlmOutput::Text(output) if output == "recovered")
     );
     scenario.verify().unwrap();
 }
@@ -341,13 +348,11 @@ async fn compact_completion_binds_known_metadata_while_explicit_polls_preserve_r
         .unwrap();
     let registry = scenario.registry().unwrap();
     let image = registry
-        .image(IMAGE, ImageOptions::default())
+        .image_with(IMAGE, ImageOptions::default())
         .await
         .unwrap();
-    let modelcogs::Submission::Queued(receipt) = image
-        .submit(&ImageRequest::new("portrait".into()))
-        .await
-        .unwrap()
+    let modelcogs::Submission::Queued(receipt) =
+        image.submit(&ImageRequest::new("portrait")).await.unwrap()
     else {
         panic!("expected receipt")
     };
@@ -364,10 +369,18 @@ async fn compact_completion_binds_known_metadata_while_explicit_polls_preserve_r
     );
 
     let video = registry
-        .video(WAVE_VIDEO, VideoOptions::default())
+        .video_with(WAVE_VIDEO, VideoOptions::default())
         .await
         .unwrap();
-    let receipt = video.submit(&VideoRequest::default()).await.unwrap();
+    let receipt = video
+        .submit(&VideoRequest::new(
+            "",
+            modelcogs::video::VideoInput::TextToVideo,
+        ))
+        .await
+        .unwrap()
+        .into_receipt()
+        .expect("video is queued");
     let JobStatus::Succeeded(wave) = video.poll(&receipt).await.unwrap() else {
         panic!("expected video")
     };
@@ -379,7 +392,15 @@ async fn compact_completion_binds_known_metadata_while_explicit_polls_preserve_r
         Some(cost)
     );
 
-    let receipt = video.submit(&VideoRequest::default()).await.unwrap();
+    let receipt = video
+        .submit(&VideoRequest::new(
+            "",
+            modelcogs::video::VideoInput::TextToVideo,
+        ))
+        .await
+        .unwrap()
+        .into_receipt()
+        .expect("video is queued");
     let JobStatus::Succeeded(explicit) = video.poll(&receipt).await.unwrap() else {
         panic!("expected explicitly reported metadata")
     };
@@ -390,7 +411,15 @@ async fn compact_completion_binds_known_metadata_while_explicit_polls_preserve_r
         Some(ProviderCost::new("0", "USD").unwrap())
     );
 
-    let receipt = video.submit(&VideoRequest::default()).await.unwrap();
+    let receipt = video
+        .submit(&VideoRequest::new(
+            "",
+            modelcogs::video::VideoInput::TextToVideo,
+        ))
+        .await
+        .unwrap()
+        .into_receipt()
+        .expect("video is queued");
     let JobStatus::Succeeded(raw) = video.poll(&receipt).await.unwrap() else {
         panic!("expected raw result")
     };
@@ -441,12 +470,25 @@ async fn malformed_mock_identifiers_are_rejected_consistently() {
             .build()
             .is_ok()
     );
-    let malformed = JobReceipt::new(
-        String::new(),
+    assert!(
+        JobReceipt::new(
+            String::new(),
+            Provider::WaveSpeed,
+            "fixture/clip".into(),
+            JobOperation::Video,
+        )
+        .is_err()
+    );
+    let valid = JobReceipt::new(
+        "test".into(),
         Provider::WaveSpeed,
         "fixture/clip".into(),
         JobOperation::Video,
-    );
+    )
+    .unwrap();
+    let mut saved = serde_json::to_value(valid).unwrap();
+    saved["id"] = "".into();
+    let malformed: JobReceipt = serde_json::from_value(saved).unwrap();
     let scenario = ModelMock::builder()
         .video(WAVE_VIDEO)
         .submit(malformed)
@@ -454,10 +496,18 @@ async fn malformed_mock_identifiers_are_rejected_consistently() {
         .unwrap();
     let registry = scenario.registry().unwrap();
     let video = registry
-        .video(WAVE_VIDEO, VideoOptions::default())
+        .video_with(WAVE_VIDEO, VideoOptions::default())
         .await
         .unwrap();
-    assert!(video.submit(&VideoRequest::default()).await.is_err());
+    assert!(
+        video
+            .submit(&VideoRequest::new(
+                "",
+                modelcogs::video::VideoInput::TextToVideo
+            ))
+            .await
+            .is_err()
+    );
     assert!(scenario.verify().is_err());
 }
 
@@ -492,7 +542,7 @@ async fn ambiguous_container_extensions_use_the_requested_media_category() {
     );
     assert!(
         ScriptedStream::stalled([LlmEvent::Completed {
-            response: LlmResponse::new(Provider::OpenRouter, LlmOutput::Output("done".into()))
+            response: LlmResponse::new(Provider::OpenRouter, LlmOutput::Text("done".into()))
         }])
         .is_err()
     );

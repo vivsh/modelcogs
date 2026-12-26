@@ -4,15 +4,26 @@ use crate::{JobOperation, JobReceipt, JobStatus, Submission, audio::generation::
 
 struct Fake;
 impl SoundBackend for Fake {
-    async fn submit(&self, _: &SoundRequest) -> Result<Submission<AudioResponse>, ModelError> {
-        Ok(Submission::Queued(JobReceipt::new(
-            "fake".into(),
-            Provider::Fal,
-            "fixture".into(),
-            JobOperation::Sound,
-        )))
+    async fn submit(
+        &self,
+        _: &SoundRequest,
+        _headers: &::http::HeaderMap,
+    ) -> Result<Submission<AudioResponse>, ModelError> {
+        Ok(Submission::Queued(
+            JobReceipt::new(
+                "fake".into(),
+                Provider::Fal,
+                "fixture".into(),
+                JobOperation::Sound,
+            )
+            .unwrap(),
+        ))
     }
-    async fn poll(&self, _: &JobReceipt) -> Result<JobStatus<AudioResponse>, ModelError> {
+    async fn poll(
+        &self,
+        _: &JobReceipt,
+        _headers: &::http::HeaderMap,
+    ) -> Result<JobStatus<AudioResponse>, ModelError> {
         Ok(JobStatus::Running { retry_after: None })
     }
 }
@@ -21,10 +32,7 @@ impl SoundBackend for Fake {
 #[tokio::test]
 async fn injected_sound_backend() {
     let client = SoundClient::from_backend(Fake);
-    let Submission::Queued(receipt) = client
-        .submit(&SoundRequest::new("rain".into()))
-        .await
-        .unwrap()
+    let Submission::Queued(receipt) = client.submit(&SoundRequest::new("rain")).await.unwrap()
     else {
         panic!("expected queued sound")
     };
@@ -38,7 +46,7 @@ async fn injected_sound_backend() {
 #[tokio::test]
 async fn custom_sound_backend_requires_portable_opt_in() {
     let client = SoundClient::from_backend(Fake);
-    let request = SoundRequest::new("rain".into()).with_looped(true);
+    let request = SoundRequest::new("rain");
     client.validate(&request).unwrap();
     let request = request.with_settings(SoundSettings::default().with_duration_seconds(2.0));
     assert_eq!(
@@ -56,7 +64,7 @@ async fn custom_sound_backend_requires_portable_opt_in() {
 fn invalid_portable_sound_durations() {
     let client = SoundClient::from_backend(Fake);
     for seconds in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 0.0, -1.0] {
-        let request = SoundRequest::new("wind".into())
+        let request = SoundRequest::new("wind")
             .with_settings(SoundSettings::default().with_duration_seconds(seconds));
         assert_eq!(
             client.validate(&request).unwrap_err().kind(),

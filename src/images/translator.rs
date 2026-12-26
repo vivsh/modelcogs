@@ -269,7 +269,7 @@ impl Translator<super::ImagePlan<'_>> for ImageTranslator {
         if let Some(format) = settings.format() {
             put(output, self.format.as_ref(), "image format", json!(format))?;
         }
-        if let Some(canvas) = settings.canvas() {
+        if let Some(canvas) = settings.geometry() {
             self.canvas.write(output, canvas)?;
         }
         if let Some(resolution) = settings.resolution() {

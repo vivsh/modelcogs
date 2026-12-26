@@ -29,15 +29,18 @@ async fn transcribes_both_models_and_keeps_metadata() {
             reply(json!({"status":"COMPLETED"})),
             reply(json!({"text":"", "words":[{"speaker_id":"speaker_0"}]})),
         ]);
-        let client = client::<dyn Translator<SttRequest>>(
+        let client = client::<dyn Translator<TranscriptionRequest>>(
             base,
             model,
             stt_mapper(&crate::catalog::fixture_url(&format!("fal:///{model}")).unwrap()).unwrap(),
         );
         let response = client
             .finish_transcription(
-                &SttRequest::new("audio/wav".into(), vec![0, 255])
-                    .with_provider_config(json!({"language_code":"hi"})),
+                &TranscriptionRequest::new(crate::audio::generation::AudioData::Bytes {
+                    mime_type: "audio/wav".into(),
+                    data: vec![0, 255],
+                })
+                .with_provider_config(json!({"language_code":"hi"})),
             )
             .await
             .unwrap();
@@ -61,7 +64,7 @@ async fn elevenlabs_override_downloads_audio() {
         reply(json!({"audio":{"url":"BASE/audio", "content_type":"audio/mpeg"}})),
         (200, "application/octet-stream", "MP3".into()),
     ]);
-    let client = client::<dyn Translator<TtsRequest>>(
+    let client = client::<dyn Translator<SpeechRequest>>(
         base,
         "fal-ai/elevenlabs/tts/turbo-v2.5",
         tts_mapper(
@@ -70,9 +73,9 @@ async fn elevenlabs_override_downloads_audio() {
         .unwrap(),
     );
     let result = client
-        .finish_speech(&TtsRequest {
+        .finish_speech(&SpeechRequest {
             input: "Hello".into(),
-            ..Default::default()
+            ..SpeechRequest::new("")
         })
         .await
         .unwrap();
@@ -93,12 +96,17 @@ async fn missing_transcript_is_redacted_error() {
         reply(json!({"status":"COMPLETED"})),
         reply(json!({"private":"DISTINCTIVE_SECRET"})),
     ]);
-    let error = client::<dyn Translator<SttRequest>>(
+    let error = client::<dyn Translator<TranscriptionRequest>>(
         base,
         "fal-ai/wizper",
         stt_mapper(&crate::catalog::fixture_url("fal:///fal-ai/wizper").unwrap()).unwrap(),
     )
-    .finish_transcription(&SttRequest::new("audio/wav".into(), vec![1]))
+    .finish_transcription(&TranscriptionRequest::new(
+        crate::audio::generation::AudioData::Bytes {
+            mime_type: "audio/wav".into(),
+            data: vec![1],
+        },
+    ))
     .await
     .unwrap_err();
     assert!(error.to_string().contains("transcript decoding"));
@@ -116,12 +124,17 @@ async fn queue_urls_cannot_redirect_credentials() {
         let (base, requests) = serve(vec![reply(json!({
             "status_url":url, "response_url":"BASE/result"
         }))]);
-        let error = client::<dyn Translator<SttRequest>>(
+        let error = client::<dyn Translator<TranscriptionRequest>>(
             base,
             "fal-ai/wizper",
             stt_mapper(&crate::catalog::fixture_url("fal:///fal-ai/wizper").unwrap()).unwrap(),
         )
-        .finish_transcription(&SttRequest::new("audio/wav".into(), vec![1]))
+        .finish_transcription(&TranscriptionRequest::new(
+            crate::audio::generation::AudioData::Bytes {
+                mime_type: "audio/wav".into(),
+                data: vec![1],
+            },
+        ))
         .await
         .unwrap_err();
         assert!(!format!("{error} {error:?}").contains("SECRET"));
@@ -138,12 +151,17 @@ async fn submission_failures_are_preserved_and_not_retried() {
             "application/json",
             "DISTINCTIVE_SECRET".into(),
         )]);
-        let error = client::<dyn Translator<SttRequest>>(
+        let error = client::<dyn Translator<TranscriptionRequest>>(
             base,
             "fal-ai/wizper",
             stt_mapper(&crate::catalog::fixture_url("fal:///fal-ai/wizper").unwrap()).unwrap(),
         )
-        .finish_transcription(&SttRequest::new("audio/wav".into(), vec![1]))
+        .finish_transcription(&TranscriptionRequest::new(
+            crate::audio::generation::AudioData::Bytes {
+                mime_type: "audio/wav".into(),
+                data: vec![1],
+            },
+        ))
         .await
         .unwrap_err();
         assert!(
@@ -167,12 +185,17 @@ async fn failed_queue_status_does_not_fetch_result() {
             reply(super::super::super::tests::http::ack("fal-ai/wizper")),
             reply(status),
         ]);
-        let error = client::<dyn Translator<SttRequest>>(
+        let error = client::<dyn Translator<TranscriptionRequest>>(
             base,
             "fal-ai/wizper",
             stt_mapper(&crate::catalog::fixture_url("fal:///fal-ai/wizper").unwrap()).unwrap(),
         )
-        .finish_transcription(&SttRequest::new("audio/wav".into(), vec![1]))
+        .finish_transcription(&TranscriptionRequest::new(
+            crate::audio::generation::AudioData::Bytes {
+                mime_type: "audio/wav".into(),
+                data: vec![1],
+            },
+        ))
         .await
         .unwrap_err();
         assert_eq!(error.to_string().contains("DISTINCTIVE_SECRET"), has_error);
@@ -189,7 +212,7 @@ async fn completed_result_preserves_original_error() {
         reply(json!({"status":"COMPLETED"})),
         reply(json!({"error":detail})),
     ]);
-    let error = client::<dyn Translator<TtsRequest>>(
+    let error = client::<dyn Translator<SpeechRequest>>(
         base,
         "fal-ai/elevenlabs/tts/turbo-v2.5",
         tts_mapper(
@@ -197,7 +220,7 @@ async fn completed_result_preserves_original_error() {
         )
         .unwrap(),
     )
-    .finish_speech(&TtsRequest::new("hi".into()))
+    .finish_speech(&SpeechRequest::new("hi"))
     .await
     .unwrap_err();
     let rendered = error.to_string();
@@ -217,7 +240,7 @@ async fn rejects_failed_or_non_audio_downloads() {
     ] {
         let (base, requests) = serve(vec![(status, mime, body.into())]);
         let error = download(
-            &client::<dyn crate::registry::Translator<TtsRequest>>(
+            &client::<dyn crate::registry::Translator<SpeechRequest>>(
                 base.clone(),
                 "fal-ai/kokoro/american-english",
                 tts_mapper(
@@ -250,12 +273,12 @@ fn factory_validation() {
     let mut url =
         crate::catalog::fixture_url("fal:///fal-ai/elevenlabs/speech-to-text/scribe-v2").unwrap();
     url.api_key = Some("test".into());
-    assert!(crate::providers::create_stt_client(&url, SttOptions::default()).is_ok());
-    assert!(crate::providers::create_tts_client(&url, TtsOptions::default()).is_err());
+    assert!(crate::providers::create_stt_client(&url, TranscriptionOptions::default()).is_ok());
+    assert!(crate::providers::create_tts_client(&url, SpeechOptions::default()).is_err());
     assert!(
         new_stt_client(
             &url,
-            SttOptions {
+            TranscriptionOptions {
                 provider_config: Some(json!([])),
                 ..Default::default()
             }
@@ -264,12 +287,12 @@ fn factory_validation() {
     );
     url = crate::catalog::fixture_url("fal:///fal-ai/elevenlabs/tts/turbo-v2.5").unwrap();
     url.api_key = Some("test".into());
-    assert!(crate::providers::create_tts_client(&url, TtsOptions::default()).is_ok());
-    assert!(crate::providers::create_stt_client(&url, SttOptions::default()).is_err());
+    assert!(crate::providers::create_tts_client(&url, SpeechOptions::default()).is_ok());
+    assert!(crate::providers::create_stt_client(&url, TranscriptionOptions::default()).is_err());
     assert!(
         new_tts_client(
             &url,
-            TtsOptions {
+            SpeechOptions {
                 provider_config: Some(json!(false)),
                 ..Default::default()
             }

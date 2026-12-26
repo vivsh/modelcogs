@@ -44,6 +44,8 @@ pub enum ErrorKind {
     OutputLimitReached,
     /// Local or remote token measurement failed.
     TokenCounting,
+    /// A scripted scenario could not satisfy an invocation or verification.
+    ScriptMismatch,
     /// An underlying cause has no more specific ModelCogs classification.
     Other,
 }
@@ -68,6 +70,7 @@ struct ErrorDetails {
     request_id: Option<String>,
     retry_after: Option<String>,
     response_body: Option<ErrorBody>,
+    job_receipt: Option<Box<crate::JobReceipt>>,
     #[cfg(any(
         feature = "local-pose",
         feature = "local-face-detection",
@@ -79,6 +82,29 @@ struct ErrorDetails {
 }
 
 impl ModelError {
+    /// Retains an acknowledged job after an operation can no longer return its output.
+    pub(crate) fn with_job_receipt(mut self, receipt: crate::JobReceipt) -> Self {
+        self.inner.job_receipt = Some(Box::new(receipt));
+        self
+    }
+
+    /// Borrows the acknowledged job, if present, including when wrapped by a caller.
+    pub fn job_receipt(&self) -> Option<&crate::JobReceipt> {
+        self.inner
+            .job_receipt
+            .as_deref()
+            .or_else(|| self.source()?.job_receipt())
+    }
+
+    /// Takes the acknowledged job so it can be saved or polled.
+    pub fn take_job_receipt(&mut self) -> Option<crate::JobReceipt> {
+        self.inner
+            .job_receipt
+            .take()
+            .map(|receipt| *receipt)
+            .or_else(|| self.inner.source.as_mut()?.take_job_receipt())
+    }
+
     /// Creates a local failure, sanitizing credential fields and URL components.
     pub fn new(kind: ErrorKind, message: impl Into<String>) -> Self {
         Self {
@@ -92,6 +118,7 @@ impl ModelError {
                 request_id: None,
                 retry_after: None,
                 response_body: None,
+                job_receipt: None,
                 #[cfg(any(
                     feature = "local-pose",
                     feature = "local-face-detection",

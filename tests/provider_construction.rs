@@ -19,7 +19,7 @@ async fn builtins_construct_all_remote_pairs() {
         ($method:ident, $($route:literal),+ $(,)?) => {
             $(
                 let url=concat!($route,"?api_key_env=CARGO_PKG_VERSION");
-                registry.$method(url,Default::default()).await
+                registry.$method(url).await
                     .unwrap_or_else(|e|panic!("{} {}: {e}",stringify!($method),$route));
             )+
         };
@@ -31,6 +31,7 @@ async fn builtins_construct_all_remote_pairs() {
         "anthropic:///claude-test",
         "claude:///claude-test",
         "openrouter:///vendor/model",
+        "wavespeed:///deepseek/deepseek-v4-flash",
         "ollama:///model"
     );
     open!(
@@ -58,7 +59,7 @@ async fn builtins_construct_all_remote_pairs() {
         "replicate:///minimax/video-01"
     );
     open!(
-        tts,
+        speech,
         "fal:///fal-ai/kokoro/american-english",
         "gemini:///gemini-3.8-flash-tts",
         "openai:///tts-1",
@@ -66,7 +67,7 @@ async fn builtins_construct_all_remote_pairs() {
         "elevenlabs:///eleven_v3"
     );
     open!(
-        stt,
+        transcription,
         "fal:///fal-ai/wizper",
         "gemini:///gemini-3.8-flash",
         "openai:///whisper-1"
@@ -116,7 +117,7 @@ async fn alias_preserves_counting_and_streaming_after_registry_drop() {
     let registry = crate::catalog_fixture::registry();
     let url = format!("claude:///test-model?base_url={base}&api_key_env=CARGO_PKG_VERSION");
     let client = registry
-        .llm(&url, LlmOptions::default().with_max_output_tokens(128))
+        .llm_with(&url, LlmOptions::default().with_max_output_tokens(128))
         .await
         .unwrap();
     drop(registry);
@@ -127,7 +128,7 @@ async fn alias_preserves_counting_and_streaming_after_registry_drop() {
     let count = client.count_tokens(&messages).await.unwrap();
     assert_eq!(count.source, TokenCountSource::ProviderReported);
     assert_eq!(count.input_tokens, 9);
-    let mut stream = client.execute_stream(&messages).await.unwrap();
+    let mut stream = client.stream(&messages).await.unwrap();
     assert!(
         matches!(stream.next().await.unwrap().unwrap(), LlmEvent::TextDelta{text} if text=="Hello")
     );
@@ -135,7 +136,7 @@ async fn alias_preserves_counting_and_streaming_after_registry_drop() {
         panic!("missing completion")
     };
     assert_eq!(response.provider, Provider::Anthropic);
-    assert!(matches!(response.output, LlmOutput::Output(text) if text=="Hello"));
+    assert!(matches!(response.output, LlmOutput::Text(text) if text=="Hello"));
     assert!(stream.next().await.is_none());
     let wires: Vec<_> = calls.try_iter().collect();
     assert_eq!(wires.len(), 2);

@@ -27,8 +27,8 @@ fn client(base: &str) -> GeminiClient {
         options: LlmOptions::default()
             .with_output_schema(json!({"type":"string"}))
             .with_tools(vec![ToolDefinition::new(
-                "lookup".into(),
-                "Synthetic lookup".into(),
+                "lookup",
+                "Synthetic lookup",
                 json!({"type":"object"}),
             )]),
         url: crate::catalog::fixture_url("gemini:///gemini-3-flash-preview").unwrap(),
@@ -98,15 +98,15 @@ async fn array_tool_result_survives_generation_and_streaming_wire() -> Result<()
         let client = client(&base);
         let history = history(r#"[{"id":1}]"#);
         if streaming {
-            let mut stream = client.execute_stream(&history).await?;
+            let mut stream = client.stream(&history, &::http::HeaderMap::new()).await?;
             let LlmEvent::Completed { response } = stream.next().await.unwrap()? else {
                 panic!("expected final output");
             };
-            assert!(matches!(response.output, LlmOutput::Output(value) if value == "OK"));
+            assert!(matches!(response.output, LlmOutput::Json(value) if value == "OK"));
             assert!(stream.next().await.is_none());
         } else {
-            let response = client.execute(&history).await?;
-            assert!(matches!(response.output, LlmOutput::Output(value) if value == "OK"));
+            let response = client.execute(&history, &::http::HeaderMap::new()).await?;
+            assert!(matches!(response.output, LlmOutput::Json(value) if value == "OK"));
         }
         let wire = requests.try_recv().unwrap();
         let payload: Value = serde_json::from_str(wire.split_once("\r\n\r\n").unwrap().1).unwrap();
@@ -125,7 +125,7 @@ async fn array_tool_result_survives_native_count_wire() -> Result<(), ModelError
     let (base, requests) = crate::providers::tests::http::serve(200, json!({"totalTokens":7}));
     assert_eq!(
         client(&base)
-            .count_tokens(&history("[1,2]"))
+            .count_tokens(&history("[1,2]"), &::http::HeaderMap::new())
             .await?
             .input_tokens,
         7

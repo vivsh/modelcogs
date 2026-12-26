@@ -8,8 +8,8 @@ fn client(base: &str) -> GeminiClient {
     let mut options = LlmOptions::default()
         .with_output_schema(json!({"type":"string"}))
         .with_tools(vec![ToolDefinition::new(
-            "lookup".into(),
-            "Synthetic lookup".into(),
+            "lookup",
+            "Synthetic lookup",
             json!({"type":"object"}),
         )]);
     options.translator = crate::catalog::fixture_llm_policy("gemini-3-flash-preview");
@@ -58,15 +58,15 @@ async fn scalar_final_output_survives_generation_and_streaming_wire() -> Result<
         let client = client(&base);
         let messages = [Message::user("Return OK")];
         if streaming {
-            let mut stream = client.execute_stream(&messages).await?;
+            let mut stream = client.stream(&messages, &::http::HeaderMap::new()).await?;
             let LlmEvent::Completed { response } = stream.next().await.unwrap()? else {
                 panic!("private final-output tool must not expose progress");
             };
-            assert!(matches!(response.output, LlmOutput::Output(value) if value == "OK"));
+            assert!(matches!(response.output, LlmOutput::Json(value) if value == "OK"));
             assert!(stream.next().await.is_none());
         } else {
-            let response = client.execute(&messages).await?;
-            assert!(matches!(response.output, LlmOutput::Output(value) if value == "OK"));
+            let response = client.execute(&messages, &::http::HeaderMap::new()).await?;
+            assert!(matches!(response.output, LlmOutput::Json(value) if value == "OK"));
         }
         let wire = requests.try_recv().unwrap();
         let payload: Value = serde_json::from_str(wire.split_once("\r\n\r\n").unwrap().1).unwrap();
@@ -82,7 +82,7 @@ async fn scalar_final_output_survives_native_count_wire() -> Result<(), ModelErr
     let client = client(&base);
     assert_eq!(
         client
-            .count_tokens(&[Message::user("Return OK")])
+            .count_tokens(&[Message::user("Return OK")], &::http::HeaderMap::new())
             .await?
             .input_tokens,
         7
@@ -131,9 +131,15 @@ async fn final_output_failures_preserve_evidence_and_redact_credentials() {
 /// Consumes failed generation without accepting completion or repeated stream failures.
 async fn final_failure(client: &GeminiClient, messages: &[Message], streaming: bool) -> ModelError {
     if !streaming {
-        return client.execute(messages).await.unwrap_err();
+        return client
+            .execute(messages, &::http::HeaderMap::new())
+            .await
+            .unwrap_err();
     }
-    let mut stream = client.execute_stream(messages).await.unwrap();
+    let mut stream = client
+        .stream(messages, &::http::HeaderMap::new())
+        .await
+        .unwrap();
     while let Some(event) = stream.next().await {
         match event {
             Err(error) => {

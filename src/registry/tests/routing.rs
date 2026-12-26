@@ -66,32 +66,32 @@ async fn capability_defaults_report_unsupported() {
         .unwrap();
     let errors = [
         registry
-            .image("acme:///m", ImageOptions::default())
+            .image_with("acme:///m", ImageOptions::default())
             .await
             .err()
             .unwrap(),
         registry
-            .video("acme:///m", VideoOptions::default())
+            .video_with("acme:///m", VideoOptions::default())
             .await
             .err()
             .unwrap(),
         registry
-            .tts("acme:///m", TtsOptions::default())
+            .speech_with("acme:///m", SpeechOptions::default())
             .await
             .err()
             .unwrap(),
         registry
-            .stt("acme:///m", SttOptions::default())
+            .transcription_with("acme:///m", TranscriptionOptions::default())
             .await
             .err()
             .unwrap(),
         registry
-            .voice_design("acme:///m", VoiceDesignOptions::default())
+            .voice_design_with("acme:///m", VoiceDesignOptions::default())
             .await
             .err()
             .unwrap(),
         registry
-            .voice_clone("acme:///m", VoiceCloneOptions::default())
+            .voice_clone_with("acme:///m", VoiceCloneOptions::default())
             .await
             .err()
             .unwrap(),
@@ -111,7 +111,7 @@ async fn routing_has_no_fallback() {
         .unwrap();
     for raw in ["unknown:///m", "openai:///m", "claude:///m"] {
         let error = registry
-            .tts(raw, TtsOptions::default())
+            .speech_with(raw, SpeechOptions::default())
             .await
             .err()
             .unwrap();
@@ -127,9 +127,13 @@ async fn routing_has_no_fallback() {
 #[tokio::test]
 async fn construction_error_preserves_causes_and_redacts_credentials() {
     struct Broken;
-    impl ProviderFactory<TtsOptions> for Broken {
-        type Client = TtsClient;
-        async fn create(&self, url: &ModelUrl, _: TtsOptions) -> Result<TtsClient, ModelError> {
+    impl ProviderFactory<SpeechOptions> for Broken {
+        type Client = SpeechClient;
+        async fn create(
+            &self,
+            url: &ModelUrl,
+            _: SpeechOptions,
+        ) -> Result<SpeechClient, ModelError> {
             Err(ModelError::new(
                 ErrorKind::Validation,
                 format!("bad setting {}", url.api_key.as_deref().unwrap()),
@@ -139,10 +143,10 @@ async fn construction_error_preserves_causes_and_redacts_credentials() {
         }
     }
     let registry = ProviderRegistry::new()
-        .with_tts_factory(Provider::External("acme".into()), Broken)
+        .with_speech_factory(Provider::External("acme".into()), Broken)
         .unwrap();
     let error = registry
-        .tts("acme:///m?api_key_env=PATH", TtsOptions::default())
+        .speech_with("acme:///m?api_key_env=PATH", SpeechOptions::default())
         .await
         .err()
         .unwrap();
@@ -164,9 +168,9 @@ async fn construction_error_preserves_causes_and_redacts_credentials() {
 #[tokio::test]
 async fn builtin_errors_match_direct_construction() {
     let raw = "claude:///model";
-    let direct = TtsOptions::default().create(raw).await.err().unwrap();
-    let routed = ProviderRegistry::with_builtins()
-        .tts(raw, TtsOptions::default())
+    let direct = SpeechOptions::default().create(raw).await.err().unwrap();
+    let routed = ProviderRegistry::with_builtin_transports()
+        .speech_with(raw, SpeechOptions::default())
         .await
         .err()
         .unwrap();
@@ -181,7 +185,7 @@ async fn legacy_factories_reject_external_values() {
     let mut url = ModelUrl::parse("fal:///m").unwrap();
     url.provider = Provider::External("acme".into());
     let errors = [
-        crate::providers::create_tts_client(&url, TtsOptions::default())
+        crate::providers::create_tts_client(&url, SpeechOptions::default())
             .err()
             .unwrap(),
         crate::providers::create_image_client(&url, ImageOptions::default())
@@ -191,7 +195,7 @@ async fn legacy_factories_reject_external_values() {
             .await
             .err()
             .unwrap(),
-        crate::providers::create_stt_client(&url, SttOptions::default())
+        crate::providers::create_stt_client(&url, TranscriptionOptions::default())
             .err()
             .unwrap(),
         crate::providers::create_voice_clone_client(&url, VoiceCloneOptions::default())

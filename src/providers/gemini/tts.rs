@@ -1,6 +1,8 @@
 //! Single-speaker Gemini speech generation with client-owned immutable configuration.
 use super::media;
-use crate::audio::tts::{TtsBackend, TtsClient, TtsOptions, TtsRequest, TtsResponse};
+use crate::audio::speech::{
+    SpeechBackend, SpeechClient, SpeechOptions, SpeechRequest, SpeechResponse,
+};
 use crate::core::error::http;
 use crate::{ModelError, ModelUrl, Provider};
 mod request;
@@ -9,22 +11,25 @@ mod response;
 struct GeminiTtsBackend {
     http: reqwest::Client,
     url: ModelUrl,
-    options: TtsOptions,
+    options: SpeechOptions,
 }
 
 /// Prepares a verified speech-model adapter without generating audio or creating remote resources.
-pub(crate) fn new_tts_client(url: &ModelUrl, options: TtsOptions) -> Result<TtsClient, ModelError> {
+pub(crate) fn new_tts_client(
+    url: &ModelUrl,
+    options: SpeechOptions,
+) -> Result<SpeechClient, ModelError> {
     let mapping = request::model(url)?;
     request::config(mapping, options.provider_config.as_ref(), None)?;
-    Ok(TtsClient::from_backend(GeminiTtsBackend {
+    Ok(SpeechClient::from_backend(GeminiTtsBackend {
         http: media::transport()?,
         url: media::resolved_url(url)?,
         options,
     }))
 }
 
-impl TtsBackend for GeminiTtsBackend {
-    fn validate(&self, request: &TtsRequest) -> Result<(), ModelError> {
+impl SpeechBackend for GeminiTtsBackend {
+    fn validate(&self, request: &SpeechRequest) -> Result<(), ModelError> {
         request::payload(&self.url, &self.options, request)
             .map(drop)
             .map_err(|e| {
@@ -32,17 +37,16 @@ impl TtsBackend for GeminiTtsBackend {
                     .sanitized(&[self.url.api_key.as_deref().unwrap_or_default()])
             })
     }
+
+    fn supports_submit_headers(&self) -> bool {
+        true
+    }
+
     async fn submit(
         &self,
-        request: &TtsRequest,
-    ) -> Result<crate::Submission<TtsResponse>, ModelError> {
-        TtsBackend::submit_with_headers(self, request, &::http::HeaderMap::new()).await
-    }
-    async fn submit_with_headers(
-        &self,
-        request: &TtsRequest,
+        request: &SpeechRequest,
         headers: &::http::HeaderMap,
-    ) -> Result<crate::Submission<TtsResponse>, ModelError> {
+    ) -> Result<crate::Submission<SpeechResponse>, ModelError> {
         let key = self.url.api_key.as_deref().unwrap_or_default();
         let payload = request::payload(&self.url, &self.options, request).map_err(|e| {
             e.with_context(Provider::Gemini, "text-to-speech")

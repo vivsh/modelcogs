@@ -93,13 +93,19 @@ impl ModelMock {
         {
             Ok(Ok(value)) => {
                 let applied = apply(request, value).await;
-                if applied.is_err() {
-                    self.unexpected(
-                        &key,
-                        format!("{operation} failed while applying the scripted reply"),
-                    );
+                match applied {
+                    Err(domain) => match self.application_failure(format!(
+                        "{operation} failed while applying the scripted reply"
+                    )) {
+                        Ok(()) => Ok(Err(domain)),
+                        Err(recording) => Err(recording.with_source(ModelError::from_error(
+                            ErrorKind::Other,
+                            &domain,
+                            &[],
+                        ))),
+                    },
+                    Ok(output) => Ok(Ok(output)),
                 }
-                Ok(applied)
             }
             Ok(Err(expected)) => Ok(Err(expected)),
             Err(infrastructure) => Err(infrastructure),

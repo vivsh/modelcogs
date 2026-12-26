@@ -216,7 +216,7 @@ fn map_response_without_json_mode_returns_string() {
     });
     let mapped = map_response(response, false).unwrap();
     match mapped.output {
-        LlmOutput::Output(Value::String(text)) => assert_eq!(text, "plain text"),
+        LlmOutput::Text(text) => assert_eq!(text, "plain text"),
         _ => panic!("expected string output"),
     }
 }

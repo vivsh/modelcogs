@@ -214,6 +214,9 @@ pub(super) fn video(
 fn frame_uri_len(frame: &ImageData) -> usize {
     match frame {
         ImageData::Url { url } => url.len(),
+        ImageData::Bytes { mime_type, data } => {
+            "data:;base64,".len() + mime_type.len() + data.len().div_ceil(3) * 4
+        }
         ImageData::Base64 { mime_type, data } => {
             "data:;base64,".len() + mime_type.len() + data.len()
         }

@@ -197,7 +197,7 @@ impl ProtocolBinding {
                 && speech
                     .output_formats
                     .iter()
-                    .any(|format| *format != crate::audio::tts::TtsFormat::Wav)
+                    .any(|format| *format != crate::audio::generation::AudioFormat::Wav)
             {
                 return Err(crate::ModelError::new(
                     crate::ErrorKind::Validation,

@@ -2,8 +2,8 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-pub use crate::core::{
-    CacheControl, ErrorBody, ErrorKind, ModelError, ModelUrl, Provider, ThinkingLevel, TokenUsage,
+pub(crate) use crate::core::{
+    CacheControl, ErrorKind, ModelError, ModelUrl, Provider, ThinkingLevel, TokenUsage,
 };
 
 pub use super::tool::ToolDefinition;
@@ -11,7 +11,7 @@ pub use super::tool::ToolDefinition;
 /// A binary or URL attachment that can accompany a message.
 /// Attachments are carried through the history layer and translated into
 /// provider-specific wire formats by each LLM adapter.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum Attachment {
@@ -38,10 +38,6 @@ pub enum Attachment {
         url: String,
     },
 }
-
-/// Legacy alias for the shared model locator.
-#[deprecated(note = "use modelcogs::core::ModelUrl")]
-pub type LlmUrl = ModelUrl;
 
 /// Role of a message in provider-facing history.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -71,7 +67,7 @@ pub enum Role {
 /// One history message prepared for provider dispatch.
 /// File attachments should be converted to inline or URL attachments before
 /// calling a provider.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct Message {
     /// Opaque application identity, assigned and interpreted by the caller.
@@ -187,7 +183,7 @@ impl Message {
 }
 
 /// Tool call requested by the model.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ToolCall {
     /// Opaque correlation ID that must be echoed back in [`Role::Tool`].
@@ -203,10 +199,11 @@ pub struct ToolCall {
 }
 
 /// Output from a single model call.
-#[derive(Debug)]
 pub enum LlmOutput {
-    /// Structured output payload, or plain text wrapped as `Value::String`.
-    Output(Value),
+    /// An ordinary text answer.
+    Text(String),
+    /// An answer decoded in a configured JSON output mode.
+    Json(Value),
     /// Tool calls requested by the model.
     ToolCalls {
         /// Accompanying text emitted with the tool calls.
@@ -217,7 +214,6 @@ pub enum LlmOutput {
 }
 
 /// Provider-normalized result from one model call.
-#[derive(Debug)]
 #[non_exhaustive]
 pub struct LlmResponse {
     /// Parsed model output.
@@ -235,6 +231,17 @@ pub struct LlmResponse {
 }
 
 impl LlmResponse {
+    /// Borrows the answer if this call returned text. JSON and tool calls return an error.
+    pub fn text(&self) -> Result<&str, ModelError> {
+        match &self.output {
+            LlmOutput::Text(text) => Ok(text),
+            _ => Err(ModelError::new(
+                ErrorKind::InvalidResponse,
+                "expected a text answer",
+            )),
+        }
+    }
+
     /// Constructs a minimal response with no usage or metadata.
     pub fn new(provider: Provider, output: LlmOutput) -> Self {
         Self {
@@ -320,7 +327,7 @@ pub enum ResponseFormat {
 }
 
 /// Per-call client settings.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 #[non_exhaustive]
 pub struct LlmOptions {
     pub(crate) translator: Option<std::sync::Arc<super::LlmTranslator>>,
@@ -375,7 +382,22 @@ impl LlmOptions {
 
     /// Requests a reasoning level; `None` leaves the adapter/provider default unspecified.
     /// Use `Some(ThinkingLevel::Off)` to explicitly request disabling reasoning.
-    pub fn with_thinking(mut self, thinking: Option<ThinkingLevel>) -> Self {
+    pub fn with_thinking(mut self, thinking: ThinkingLevel) -> Self {
+        self.thinking = Some(thinking);
+        self
+    }
+
+    /// Clears the explicit thinking level.
+    pub fn without_thinking(mut self) -> Self {
+        self.thinking = None;
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_optional_thinking_for_test(
+        mut self,
+        thinking: Option<ThinkingLevel>,
+    ) -> Self {
         self.thinking = thinking;
         self
     }
@@ -435,9 +457,9 @@ impl LlmOptions {
         self
     }
 
-    /// Sets the sampling temperature from an `Option`.
-    pub fn with_temperature_opt(mut self, temperature: Option<f32>) -> Self {
-        self.temperature = temperature;
+    /// Clears the explicit temperature.
+    pub fn without_temperature(mut self) -> Self {
+        self.temperature = None;
         self
     }
 
@@ -447,16 +469,16 @@ impl LlmOptions {
         self
     }
 
-    /// Sets provider-specific request configuration from an `Option`.
-    pub fn with_provider_config_opt(mut self, provider_config: Option<Value>) -> Self {
-        self.provider_config = provider_config;
+    /// Clears native request configuration.
+    pub fn without_provider_config(mut self) -> Self {
+        self.provider_config = None;
         self
     }
 
     /// Builds a provider client; explicit URL temperature, thinking and cache override these options.
     pub async fn create(self, model_url: &str) -> Result<LlmClient, ModelError> {
         crate::registry::ProviderRegistry::standalone_for(model_url)?
-            .llm(model_url, self)
+            .llm_with(model_url, self)
             .await
     }
 }
@@ -496,11 +518,14 @@ pub(crate) fn parse_json_output(text: &str) -> Result<Value, ModelError> {
     serde_json::from_str(text).map_err(|e| ModelError::deserialize(&e, text))
 }
 
-pub(crate) fn decode_output_text(text: &str, wants_json_output: bool) -> Result<Value, ModelError> {
+pub(crate) fn decode_output_text(
+    text: &str,
+    wants_json_output: bool,
+) -> Result<LlmOutput, ModelError> {
     if wants_json_output {
-        parse_json_output(text)
+        parse_json_output(text).map(LlmOutput::Json)
     } else {
-        Ok(Value::String(text.to_owned()))
+        Ok(LlmOutput::Text(text.to_owned()))
     }
 }
 
@@ -525,11 +550,11 @@ impl LlmOptions {
 
 impl Message {
     /// Constructs required values; optional controls start unset.
-    pub fn new(role: Role, content: String) -> Self {
+    pub fn new(role: Role, content: impl Into<String>) -> Self {
         Self {
             key: None,
             role,
-            content,
+            content: content.into(),
             attachments: Vec::new(),
             usage: None,
         }
@@ -572,3 +597,12 @@ pub(crate) fn native_defaults(payload: Value, native: Option<&Value>) -> Value {
     }
     Value::Object(merged)
 }
+
+crate::core::debug::private_debug!(
+    Attachment,
+    Message,
+    ToolCall,
+    LlmOutput,
+    LlmResponse,
+    LlmOptions
+);

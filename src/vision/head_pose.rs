@@ -47,7 +47,7 @@ impl LocalRequest for EstimateHeadPose<'_> {
 
 super::client::vision_client!(
     HeadPoseOptions,
-    head_pose,
+    head_pose_with,
     HeadPoseEstimator,
     ErasedHeadPose,
     EstimateHeadPose,

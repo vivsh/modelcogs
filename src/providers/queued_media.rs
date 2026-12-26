@@ -275,7 +275,8 @@ impl<M: ?Sized> Backend<M> {
     /// Derives the only allowed status URL locally, ignoring provider-supplied links.
     fn receipt(&self, id: String, operation: JobOperation) -> Result<JobReceipt, ModelError> {
         let status_url = self.poll_url(&id)?;
-        let mut receipt = JobReceipt::new(id, self.provider.clone(), self.model.clone(), operation);
+        let mut receipt =
+            JobReceipt::new(id, self.provider.clone(), self.model.clone(), operation)?;
         receipt.status_url = Some(status_url.into());
         Ok(receipt)
     }
@@ -305,7 +306,7 @@ impl<M: ?Sized> Backend<M> {
         operation: &'static str,
     ) -> Result<(), ModelError> {
         receipt
-            .validate(self.provider.clone(), &self.model, expected)
+            .validate(&self.provider, &self.model, expected)
             .map_err(|error| self.error(operation, error))?;
         if !response::valid_id(&receipt.id, &[&self.key])
             || receipt.status_url.as_deref() != Some(self.poll_url(&receipt.id)?.as_str())
@@ -505,15 +506,12 @@ impl ImageBackend for Backend<crate::registry::translation::ImageMapping> {
             .map_err(|error| self.error(IMAGE, error))
     }
 
-    async fn submit(
-        &self,
-        request: &ImageRequest,
-    ) -> Result<Submission<ImageResponse>, ModelError> {
-        self.submit_with_headers(request, &HeaderMap::new()).await
+    /// Returns the accepted ID immediately, leaving every observation to the caller.
+    fn supports_submit_headers(&self) -> bool {
+        true
     }
 
-    /// Returns the accepted ID immediately, leaving every observation to the caller.
-    async fn submit_with_headers(
+    async fn submit(
         &self,
         request: &ImageRequest,
         headers: &HeaderMap,
@@ -526,12 +524,12 @@ impl ImageBackend for Backend<crate::registry::translation::ImageMapping> {
         self.receipt(id, operation).map(Submission::Queued)
     }
 
-    async fn poll(&self, receipt: &JobReceipt) -> Result<JobStatus<ImageResponse>, ModelError> {
-        self.poll_with_headers(receipt, &HeaderMap::new()).await
+    /// Checks the image operation and the original route before a single status read.
+    fn supports_poll_headers(&self) -> bool {
+        true
     }
 
-    /// Checks the image operation and the original route before a single status read.
-    async fn poll_with_headers(
+    async fn poll(
         &self,
         receipt: &JobReceipt,
         headers: &HeaderMap,
@@ -552,18 +550,24 @@ impl ImageBackend for Backend<crate::registry::translation::ImageMapping> {
         .await
     }
 
-    async fn generate_image(&self, request: &ImageRequest) -> Result<ImageResponse, ModelError> {
-        self.generate_image_with_headers(request, &HeaderMap::new())
-            .await
+    /// Submits once, checks completion and preserves provider identity on each image result.
+    fn supports_generate_and_wait_headers(&self) -> bool {
+        true
     }
 
-    /// Submits once, checks completion and preserves provider identity on each image result.
-    async fn generate_image_with_headers(
+    async fn generate_and_wait(
         &self,
         request: &ImageRequest,
         headers: &HeaderMap,
     ) -> Result<ImageResponse, ModelError> {
         let (id, job) = self.start_image(request, headers).await?;
+        let receipt = self.receipt(
+            id.clone(),
+            JobOperation::Image {
+                count: request.settings().count(),
+                format: request.settings().format(),
+            },
+        )?;
         let status =
             response::status_decoded(&self.provider, IMAGE, &job, None, &[&self.key], |job| {
                 response::projected_urls(
@@ -575,7 +579,11 @@ impl ImageBackend for Backend<crate::registry::translation::ImageMapping> {
                     "image/png",
                 )
             })
-            .map_err(|error| self.error(IMAGE, error).with_request_id(&id, &[&self.key]))?;
+            .map_err(|error| {
+                self.error(IMAGE, error)
+                    .with_request_id(&id, &[&self.key])
+                    .with_job_receipt(receipt.clone())
+            })?;
         let urls = self
             .wait_image(
                 &id,
@@ -583,7 +591,8 @@ impl ImageBackend for Backend<crate::registry::translation::ImageMapping> {
                 request.settings().count(),
                 self.translator.file_result(),
             )
-            .await?;
+            .await
+            .map_err(|error| error.with_job_receipt(receipt))?;
         Ok(self.image_response(id, urls))
     }
 }
@@ -640,12 +649,12 @@ impl VideoBackend for Backend<dyn crate::registry::Translator<VideoRequest>> {
         true
     }
 
-    async fn submit(&self, request: &VideoRequest) -> Result<JobReceipt, ModelError> {
-        self.submit_with_headers(request, &HeaderMap::new()).await
+    /// Sends one validated payload and returns the provider-bound receipt.
+    fn supports_submit_headers(&self) -> bool {
+        true
     }
 
-    /// Sends one validated payload and returns the provider-bound receipt.
-    async fn submit_with_headers(
+    async fn submit(
         &self,
         request: &VideoRequest,
         headers: &HeaderMap,
@@ -659,12 +668,12 @@ impl VideoBackend for Backend<dyn crate::registry::Translator<VideoRequest>> {
         self.receipt(id, JobOperation::Video)
     }
 
-    async fn poll(&self, receipt: &JobReceipt) -> Result<JobStatus<VideoResponse>, ModelError> {
-        self.poll_with_headers(receipt, &HeaderMap::new()).await
+    /// Checks receipt identity before fetching and decoding a single job status.
+    fn supports_poll_headers(&self) -> bool {
+        true
     }
 
-    /// Checks receipt identity before fetching and decoding a single job status.
-    async fn poll_with_headers(
+    async fn poll(
         &self,
         receipt: &JobReceipt,
         headers: &HeaderMap,

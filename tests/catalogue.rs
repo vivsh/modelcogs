@@ -3,7 +3,7 @@
 mod wire;
 use modelcogs::audio::{
     generation::AudioData,
-    stt::{SttOptions, SttRequest, SttTranslator},
+    transcription::{TranscriptionOptions, TranscriptionRequest, TranscriptionTranslator},
 };
 use modelcogs::catalog::{Capability, ModelCatalog, ModelEntry};
 use modelcogs::images::{ImageOptions, ImageRequest, ImageTranslator};
@@ -66,21 +66,21 @@ async fn later_catalogues_replace_exact_bindings_and_explicit_mappings_win() {
         wire::json(json!({"images":[{"url":"https://media.example/result.png"}]})),
         wire::json(json!({"images":[{"url":"https://media.example/result.png"}]})),
     ]);
-    let registry = ProviderRegistry::with_builtins()
+    let registry = ProviderRegistry::with_builtin_transports()
         .with_catalog(&catalog("old"))
         .unwrap()
         .with_catalog(&catalog("new"))
         .unwrap();
     let client = registry
-        .image(&locator(model, &base), ImageOptions::default())
+        .image_with(&locator(model, &base), ImageOptions::default())
         .await
         .unwrap();
     client
-        .generate_image(&ImageRequest::new("bird".into()))
+        .generate_and_wait(&ImageRequest::new("bird"))
         .await
         .unwrap();
     assert_eq!(body(&calls.recv().unwrap()), json!({"new":"bird"}));
-    let registry = ProviderRegistry::with_builtins()
+    let registry = ProviderRegistry::with_builtin_transports()
         .with_image_translator(
             "fal:///application/**",
             ImageTranslator::generate().with_prompt("override".into()),
@@ -89,11 +89,11 @@ async fn later_catalogues_replace_exact_bindings_and_explicit_mappings_win() {
         .with_catalog(&catalog("unused"))
         .unwrap();
     let client = registry
-        .image(&locator(model, &base), ImageOptions::default())
+        .image_with(&locator(model, &base), ImageOptions::default())
         .await
         .unwrap();
     client
-        .generate_image(&ImageRequest::new("bird".into()))
+        .generate_and_wait(&ImageRequest::new("bird"))
         .await
         .unwrap();
     assert_eq!(body(&calls.recv().unwrap()), json!({"override":"bird"}));
@@ -105,7 +105,7 @@ async fn catalogue_declares_transcript_projection_and_recovers_original_job() {
     let catalog = ModelCatalog::new()
         .with_translator(
             "text",
-            SttTranslator::transcribe("audio")
+            TranscriptionTranslator::transcribe("audio")
                 .with_result(TextResult::single_item_field("outputs", "lyrics")),
         )
         .unwrap()
@@ -120,15 +120,15 @@ async fn catalogue_declares_transcript_projection_and_recovers_original_job() {
             json!({"code":200,"data":{"id":"catalogue-job","status":"completed","outputs":[{"lyrics":"a verse"}]}}),
         ),
     ]);
-    let registry = ProviderRegistry::with_builtins()
+    let registry = ProviderRegistry::with_builtin_transports()
         .with_catalog(&catalog)
         .unwrap();
     let client = registry
-        .stt(&locator(model, &base), SttOptions::default())
+        .transcription_with(&locator(model, &base), TranscriptionOptions::default())
         .await
         .unwrap();
     let Submission::Queued(job) = client
-        .submit(&SttRequest::from_audio(AudioData::Url {
+        .submit(&TranscriptionRequest::new(AudioData::Url {
             url: "https://media.example/a.wav".into(),
         }))
         .await
@@ -143,7 +143,7 @@ async fn catalogue_declares_transcript_projection_and_recovers_original_job() {
     let saved = serde_json::to_string(&job).unwrap();
     drop(client);
     let client = registry
-        .stt(&locator(model, &base), SttOptions::default())
+        .transcription_with(&locator(model, &base), TranscriptionOptions::default())
         .await
         .unwrap();
     let JobStatus::Succeeded(result) = client
@@ -207,11 +207,11 @@ async fn catalogue_supplies_lip_sync_selectors() {
         .unwrap();
     let catalog = ModelCatalog::from_json(&serde_json::to_string(&catalog).unwrap()).unwrap();
     let (base, calls) = wire::serve(vec![wire::json(wire::ack("application/lip-sync"))]);
-    let registry = ProviderRegistry::with_builtins()
+    let registry = ProviderRegistry::with_builtin_transports()
         .with_catalog(&catalog)
         .unwrap();
     let client = registry
-        .video(&locator(model, &base), VideoOptions::default())
+        .video_with(&locator(model, &base), VideoOptions::default())
         .await
         .unwrap();
     let request = VideoRequest::new(
@@ -227,7 +227,7 @@ async fn catalogue_supplies_lip_sync_selectors() {
             sync_mode: LipSyncMode::CutOff,
         },
     );
-    client.submit(&request).await.unwrap();
+    let _ = client.submit(&request).await.unwrap();
     assert_eq!(body(&calls.recv().unwrap())["model"], "pro-next");
 }
 
@@ -235,7 +235,7 @@ async fn catalogue_supplies_lip_sync_selectors() {
 #[tokio::test]
 async fn catalogue_embedding_retrieval_policy() {
     use modelcogs::embeddings::{
-        EmbedRequest, EmbedTaskType, EmbeddingOptions, EmbeddingTranslator, RetrievalFormat,
+        EmbeddingOptions, EmbeddingRequest, EmbeddingTaskType, EmbeddingTranslator, RetrievalFormat,
     };
     let model = "ollama:///application/custom-embedding";
     let catalog = ModelCatalog::new()
@@ -252,18 +252,18 @@ async fn catalogue_embedding_retrieval_policy() {
         .with_model(ModelEntry::new(model).with_translator("retrieval"))
         .unwrap();
     let (base, calls) = wire::serve(vec![wire::json(json!({"embeddings":[[1,2]]}))]);
-    let registry = ProviderRegistry::with_builtins()
+    let registry = ProviderRegistry::with_builtin_transports()
         .with_catalog(&catalog)
         .unwrap();
     let client = registry
-        .embeddings(
+        .embeddings_with(
             &format!("{model}?base_url={base}"),
             EmbeddingOptions::default(),
         )
         .await
         .unwrap();
     let mut request =
-        EmbedRequest::batch(["one".into()]).with_task_type(EmbedTaskType::RetrievalQuery);
+        EmbeddingRequest::batch(["one"]).with_task_type(EmbeddingTaskType::RetrievalQuery);
     request.output_dimensionality = Some(3);
     assert_eq!(
         client.embed(&request).await.unwrap_err().kind(),
@@ -295,18 +295,18 @@ async fn catalogue_llm_output_limit() {
         .unwrap()
         .with_model(ModelEntry::new(model).with_translator("limited"))
         .unwrap();
-    let registry = ProviderRegistry::with_builtins()
+    let registry = ProviderRegistry::with_builtin_transports()
         .with_catalog(&catalog)
         .unwrap();
     let url = format!("{model}?base_url=http://127.0.0.1:1");
     let error = registry
-        .llm(&url, LlmOptions::default().with_max_output_tokens(65))
+        .llm_with(&url, LlmOptions::default().with_max_output_tokens(65))
         .await
         .err()
         .unwrap();
     assert_eq!(error.kind(), ErrorKind::UnsupportedCapability);
     let client = registry
-        .llm(&url, LlmOptions::default().with_max_output_tokens(64))
+        .llm_with(&url, LlmOptions::default().with_max_output_tokens(64))
         .await
         .unwrap();
     assert_eq!(client.options().max_output_tokens, Some(64));
@@ -315,18 +315,18 @@ async fn catalogue_llm_output_limit() {
 /// A raw model locator cannot impersonate one of ModelCogs's internal protocol profile keys.
 #[tokio::test]
 async fn profile_names_do_not_activate_model_contracts() {
-    let registry = ProviderRegistry::with_builtins();
+    let registry = ProviderRegistry::with_builtin_transports();
     let model = "openrouter:///openrouter-image/references?api_key_env=CARGO_PKG_VERSION&base_url=http://127.0.0.1:1";
     let client = registry
-        .image(model, ImageOptions::default())
+        .image_with(model, ImageOptions::default())
         .await
         .unwrap();
     let reference = modelcogs::images::ImageData::Url {
         url: "https://assets.example/reference.png".into(),
     };
-    let request = ImageRequest::new("Bird".into()).with_references(vec![reference]);
+    let request = ImageRequest::new("Bird").with_references(vec![reference]);
     assert_eq!(
-        client.generate_image(&request).await.unwrap_err().kind(),
+        client.generate_and_wait(&request).await.unwrap_err().kind(),
         ErrorKind::UnsupportedCapability
     );
 }
@@ -347,15 +347,15 @@ async fn catalogue_image_result_projection() {
     let (base, calls) = wire::serve(vec![wire::json(
         json!({"artifact":"https://assets.example/result.png"}),
     )]);
-    let providers = ProviderRegistry::with_builtins()
+    let providers = ProviderRegistry::with_builtin_transports()
         .with_catalog(&catalogue)
         .unwrap();
     let client = providers
-        .image(&locator(model, &base), ImageOptions::default())
+        .image_with(&locator(model, &base), ImageOptions::default())
         .await
         .unwrap();
     let result = client
-        .generate_image(&ImageRequest::new("Bird".into()))
+        .generate_and_wait(&ImageRequest::new("Bird"))
         .await
         .unwrap();
     assert_eq!(result.images.len(), 1);
@@ -379,11 +379,11 @@ async fn catalogue_binary_transport_rejects_json_projection() {
         .unwrap()
         .with_model(ModelEntry::new(model).with_translator("speech"))
         .unwrap();
-    let providers = ProviderRegistry::with_builtins()
+    let providers = ProviderRegistry::with_builtin_transports()
         .with_catalog(&catalogue)
         .unwrap();
     let error = providers
-        .speech(
+        .speech_with(
             &locator(model, "http://127.0.0.1:1"),
             SpeechOptions::default(),
         )
@@ -414,24 +414,20 @@ async fn catalogue_fal_speech_result_projection() {
         wire::json(json!({"status":"COMPLETED"})),
         wire::json(json!({"artifact":"data:audio/wav;base64,AQID"})),
     ]);
-    let providers = ProviderRegistry::with_builtins()
+    let providers = ProviderRegistry::with_builtin_transports()
         .with_catalog(&catalogue)
         .unwrap();
     let client = providers
-        .speech(&locator(model, &base), SpeechOptions::default())
+        .speech_with(&locator(model, &base), SpeechOptions::default())
         .await
         .unwrap();
-    let Submission::Queued(job) = client
-        .submit(&SpeechRequest::new("Hello".into()))
-        .await
-        .unwrap()
-    else {
+    let Submission::Queued(job) = client.submit(&SpeechRequest::new("Hello")).await.unwrap() else {
         panic!("expected queued speech")
     };
     let saved = serde_json::to_string(&job).unwrap();
     drop(client);
     let client = providers
-        .speech(&locator(model, &base), SpeechOptions::default())
+        .speech_with(&locator(model, &base), SpeechOptions::default())
         .await
         .unwrap();
     let JobStatus::Succeeded(result) = client
@@ -520,26 +516,22 @@ async fn native_voices_are_entirely_catalogue_configured() {
         wire::json(json!({"status":"COMPLETED"})),
         wire::json(json!({"result":{"identifier":"my-voice"}})),
     ]);
-    let registry = ProviderRegistry::with_builtins()
+    let registry = ProviderRegistry::with_builtin_transports()
         .with_catalog(&catalog)
         .unwrap();
     let design = registry
-        .voice_design(&locator(design_url, &base), VoiceDesignOptions::default())
+        .voice_design_with(&locator(design_url, &base), VoiceDesignOptions::default())
         .await
         .unwrap();
-    let request =
-        VoiceDesignRequest::new("warm".into(), "Namaste".into()).with_language("hi".into());
+    let request = VoiceDesignRequest::new("warm", "Namaste").with_language("hi");
     assert!(
         design
-            .validate(&VoiceDesignRequest::new(
-                "too long description".into(),
-                "Test".into()
-            ))
+            .validate(&VoiceDesignRequest::new("too long description", "Test"))
             .is_err()
     );
     assert!(
         design
-            .validate(&request.clone().with_language("en".into()))
+            .validate(&request.clone().with_language("en"))
             .is_err()
     );
     let Submission::Queued(job) = design.submit(&request).await.unwrap() else {
@@ -555,19 +547,19 @@ async fn native_voices_are_entirely_catalogue_configured() {
         Some("Namaste")
     );
     let clone = registry
-        .voice_clone(&locator(clone_url, &base), VoiceCloneOptions::default())
+        .voice_clone_with(&locator(clone_url, &base), VoiceCloneOptions::default())
         .await
         .unwrap();
     let request = VoiceCloneRequest::new(vec![VoiceSample::new(AudioData::Url {
         url: "https://media.example/reference.wav".into(),
     })])
-    .with_name("Narrator".into())
+    .with_name("Narrator")
     .with_settings(VoiceCloneSettings::default().with_noise_reduction(true));
     let Submission::Queued(job) = clone.submit(&request).await.unwrap() else {
         panic!("expected receipt")
     };
     let fresh = registry
-        .voice_clone(&locator(clone_url, &base), VoiceCloneOptions::default())
+        .voice_clone_with(&locator(clone_url, &base), VoiceCloneOptions::default())
         .await
         .unwrap();
     let JobStatus::Succeeded(voice) = fresh.poll(&job).await.unwrap() else {
@@ -615,7 +607,7 @@ async fn external_wavespeed_clone_preserves_identity_on_restart() {
         .unwrap()
         .with_model(ModelEntry::new(model).with_translator("clone"))
         .unwrap();
-    let registry = ProviderRegistry::with_builtins()
+    let registry = ProviderRegistry::with_builtin_transports()
         .with_catalog(&catalog)
         .unwrap();
     let (base, calls) = wire::serve(vec![
@@ -629,20 +621,20 @@ async fn external_wavespeed_clone_preserves_identity_on_restart() {
     ]);
     let url = locator(model, &base);
     let client = registry
-        .voice_clone(&url, VoiceCloneOptions::default())
+        .voice_clone_with(&url, VoiceCloneOptions::default())
         .await
         .unwrap();
     let request = VoiceCloneRequest::new(vec![VoiceSample::new(AudioData::Url {
         url: "https://media.example/reference.wav".into(),
     })])
-    .with_name("custom".into());
+    .with_name("custom");
     let Submission::Queued(job) = client.submit(&request).await.unwrap() else {
         panic!("expected receipt")
     };
     let saved = serde_json::to_string(&job).unwrap();
     drop(client);
     let client = registry
-        .voice_clone(&url, VoiceCloneOptions::default())
+        .voice_clone_with(&url, VoiceCloneOptions::default())
         .await
         .unwrap();
     let job = serde_json::from_str(&saved).unwrap();
@@ -705,7 +697,7 @@ async fn application_can_define_native_limits_without_another_protocol_variant()
         .unwrap()
         .with_model(ModelEntry::new("openrouter:///application/image").with_translator("image"))
         .unwrap();
-    let registry = ProviderRegistry::with_builtins()
+    let registry = ProviderRegistry::with_builtin_transports()
         .with_catalog(&catalog)
         .unwrap();
     let (base, calls) = wire::serve(vec![
@@ -713,13 +705,13 @@ async fn application_can_define_native_limits_without_another_protocol_variant()
         wire::json(json!({"data":[{"url":"https://media.example/image.png"}]})),
     ]);
     let client = registry
-        .speech(
+        .speech_with(
             &locator("openai:///application-tts", &base),
             SpeechOptions::default(),
         )
         .await
         .unwrap();
-    let request = SpeechRequest::new("Test".into());
+    let request = SpeechRequest::new("Test");
     assert!(
         client
             .validate(
@@ -729,18 +721,18 @@ async fn application_can_define_native_limits_without_another_protocol_variant()
             )
             .is_err()
     );
-    client
+    let _ = client
         .submit(&request.with_settings(SpeechSettings::default().with_speed(1.25)))
         .await
         .unwrap();
     let client = registry
-        .image(
+        .image_with(
             &locator("openrouter:///application/image", &base),
             ImageOptions::default(),
         )
         .await
         .unwrap();
-    let request = ImageRequest::new("Test".into());
+    let request = ImageRequest::new("Test");
     assert!(
         client
             .validate_plan(
@@ -752,7 +744,7 @@ async fn application_can_define_native_limits_without_another_protocol_variant()
             .is_err()
     );
     client
-        .generate_image(
+        .generate_and_wait(
             &request.with_settings(ImageSettings::default().with_canvas(Canvas::exact(64, 64))),
         )
         .await
@@ -766,7 +758,8 @@ async fn application_can_define_native_limits_without_another_protocol_variant()
 #[tokio::test]
 async fn external_elevenlabs_voice_mapping_and_explicit_registration() {
     use modelcogs::audio::{
-        speech::{SpeechFormat, SpeechOptions, SpeechRequest, SpeechSettings},
+        generation::AudioFormat,
+        speech::{SpeechOptions, SpeechRequest, SpeechSettings},
         voice::{Voice, VoiceSample},
         voice_clone::{VoiceCloneOptions, VoiceCloneRequest},
         voice_design::{VoiceDesignOptions, VoiceDesignRequest},
@@ -807,7 +800,7 @@ async fn external_elevenlabs_voice_mapping_and_explicit_registration() {
     let mut speech = ProtocolBinding::new(ProtocolPreset::ElevenLabsSpeech);
     speech.parameters.speech = Some(NativeSpeechMapping {
         voice_scope: Some("app/registered".into()),
-        query_formats: vec![(SpeechFormat::Mp3, "mp3_22050_32".into())],
+        query_formats: vec![(AudioFormat::Mp3, "mp3_22050_32".into())],
         default_format: Some("mp3_44100_128".into()),
         legacy_formats: vec!["mp3_44100_128".into(), "mp3_22050_32".into()],
         ..Default::default()
@@ -825,7 +818,7 @@ async fn external_elevenlabs_voice_mapping_and_explicit_registration() {
         .unwrap()
         .with_model(ModelEntry::new(clone_url).with_translator("clone"))
         .unwrap();
-    let registry = ProviderRegistry::with_builtins()
+    let registry = ProviderRegistry::with_builtin_transports()
         .with_catalog(&catalog)
         .unwrap();
     let (base, calls) = wire::serve(vec![
@@ -837,11 +830,11 @@ async fn external_elevenlabs_voice_mapping_and_explicit_registration() {
         (200, "audio/mpeg", "audio".into()),
     ]);
     let client = registry
-        .voice_design(&locator(design_url, &base), VoiceDesignOptions::default())
+        .voice_design_with(&locator(design_url, &base), VoiceDesignOptions::default())
         .await
         .unwrap();
     let Submission::Complete(previews) = client
-        .submit(&VoiceDesignRequest::new("Warm".into(), "Hello".into()))
+        .submit(&VoiceDesignRequest::new("Warm", "Hello"))
         .await
         .unwrap()
     else {
@@ -862,26 +855,26 @@ async fn external_elevenlabs_voice_mapping_and_explicit_registration() {
         .unwrap();
     assert_eq!(voice, Voice::id("app/registered", "registered"));
     let client = registry
-        .voice_clone(&locator(clone_url, &base), VoiceCloneOptions::default())
+        .voice_clone_with(&locator(clone_url, &base), VoiceCloneOptions::default())
         .await
         .unwrap();
     let request = VoiceCloneRequest::new(vec![VoiceSample::new(AudioData::Bytes {
         mime_type: "audio/wav".into(),
         data: vec![1, 2, 3],
     })])
-    .with_name("Speaker".into());
+    .with_name("Speaker");
     let Submission::Complete(voice) = client.submit(&request).await.unwrap() else {
         panic!("expected cloned voice")
     };
     assert_eq!(voice, Voice::id("app/registered", "cloned"));
     let client = registry
-        .speech(&locator(speech_url, &base), SpeechOptions::default())
+        .speech_with(&locator(speech_url, &base), SpeechOptions::default())
         .await
         .unwrap();
-    let request = SpeechRequest::new("Hello".into())
+    let request = SpeechRequest::new("Hello")
         .with_voice(voice)
-        .with_settings(SpeechSettings::default().with_format(SpeechFormat::Mp3));
-    client.submit(&request).await.unwrap();
+        .with_settings(SpeechSettings::default().with_format(AudioFormat::Mp3));
+    let _ = client.submit(&request).await.unwrap();
     let calls: Vec<_> = calls.try_iter().collect();
     assert_eq!(calls.len(), 4);
     assert!(calls[3].starts_with("POST /text-to-speech/cloned?output_format=mp3_22050_32 "));
@@ -996,17 +989,17 @@ async fn protocol_binding_can_replace_and_be_replaced_by_a_translator() {
             .map(|_| wire::json(json!({"images":[{"url":"https://media.example/result.png"}]})))
             .collect(),
     );
-    let registry = ProviderRegistry::with_builtins()
+    let registry = ProviderRegistry::with_builtin_transports()
         .with_catalog(&generic)
         .unwrap()
         .with_catalog(&native)
         .unwrap();
     let client = registry
-        .image(&locator(model, &base), ImageOptions::default())
+        .image_with(&locator(model, &base), ImageOptions::default())
         .await
         .unwrap();
     client
-        .generate_image(&ImageRequest::new("bird".into()))
+        .generate_and_wait(&ImageRequest::new("bird"))
         .await
         .unwrap();
     assert_eq!(
@@ -1015,11 +1008,11 @@ async fn protocol_binding_can_replace_and_be_replaced_by_a_translator() {
     );
     let registry = registry.with_catalog(&generic).unwrap();
     let client = registry
-        .image(&locator(model, &base), ImageOptions::default())
+        .image_with(&locator(model, &base), ImageOptions::default())
         .await
         .unwrap();
     client
-        .generate_image(&ImageRequest::new("bird".into()))
+        .generate_and_wait(&ImageRequest::new("bird"))
         .await
         .unwrap();
     assert_eq!(body(&calls.recv().unwrap()), json!({"description":"bird"}));
@@ -1032,11 +1025,11 @@ async fn protocol_binding_can_replace_and_be_replaced_by_a_translator() {
         )
         .unwrap();
     let client = registry
-        .image(&locator(model, &base), ImageOptions::default())
+        .image_with(&locator(model, &base), ImageOptions::default())
         .await
         .unwrap();
     client
-        .generate_image(&ImageRequest::new("bird".into()))
+        .generate_and_wait(&ImageRequest::new("bird"))
         .await
         .unwrap();
     assert_eq!(body(&calls.recv().unwrap()), json!({"explicit":"bird"}));
@@ -1081,17 +1074,17 @@ async fn catalogue_controls_flat_video_roles_and_required_values() {
         wire::json(wire::ack("application/custom-video")),
         wire::json(wire::ack("application/custom-video")),
     ]);
-    let client = ProviderRegistry::with_builtins()
+    let client = ProviderRegistry::with_builtin_transports()
         .with_catalog(&cat)
         .unwrap()
-        .video(&locator(model, &base), VideoOptions::default())
+        .video_with(&locator(model, &base), VideoOptions::default())
         .await
         .unwrap();
     let still = ImageData::Url {
         url: "https://example.com/character.png".into(),
     };
     let motion = VideoRequest::new(
-        "dance".into(),
+        "dance",
         VideoInput::MotionTransfer {
             character_image: still.clone(),
             driving_video: VideoData::Url {
@@ -1102,14 +1095,14 @@ async fn catalogue_controls_flat_video_roles_and_required_values() {
     assert!(client.submit(&motion).await.is_err());
     assert!(calls.try_recv().is_err());
     let motion = motion.with_provider_config(json!({"view":"front"}));
-    client.submit(&motion).await.unwrap();
+    let _ = client.submit(&motion).await.unwrap();
     assert_eq!(
         body(&calls.recv().unwrap()),
         json!({"prompt":"dance","portrait":"https://example.com/character.png","performance":"https://example.com/performance.mp4","view":"front"})
     );
-    let reference = VideoRequest::new("dance".into(), VideoInput::TextToVideo)
+    let reference = VideoRequest::new("dance", VideoInput::TextToVideo)
         .with_reference(VideoReference::Image(still));
-    client.submit(&reference).await.unwrap();
+    let _ = client.submit(&reference).await.unwrap();
     assert_eq!(
         body(&calls.recv().unwrap()),
         json!({"prompt":"dance","references":["https://example.com/character.png"],"mode":"guidance"})
@@ -1142,18 +1135,18 @@ async fn catalogue_image_output_controls_are_explicit() {
     let (base, calls) = wire::serve(vec![wire::json(
         json!({"images":[{"url":"https://example.com/result.jpg"}]}),
     )]);
-    let client = ProviderRegistry::with_builtins()
+    let client = ProviderRegistry::with_builtin_transports()
         .with_catalog(&catalogue)
         .unwrap()
-        .image(&locator(model, &base), ImageOptions::default())
+        .image_with(&locator(model, &base), ImageOptions::default())
         .await
         .unwrap();
-    let request = ImageRequest::new("bird".into()).with_settings(
+    let request = ImageRequest::new("bird").with_settings(
         ImageSettings::default()
             .with_count(1)
             .with_format(ImageFormat::Jpeg),
     );
-    client.generate_image(&request).await.unwrap();
+    client.generate_and_wait(&request).await.unwrap();
     let sent = body(&calls.recv().unwrap());
     assert_eq!(sent["copies"], 1);
     assert_eq!(sent["encoding"], "jpg");
@@ -1169,16 +1162,16 @@ async fn catalogue_image_output_controls_are_explicit() {
         .with_model(ModelEntry::new(model).with_translator("image"))
         .unwrap();
     let (base, calls) = wire::serve(vec![wire::json(json!({}))]);
-    let client = ProviderRegistry::with_builtins()
+    let client = ProviderRegistry::with_builtin_transports()
         .with_catalog(&catalogue)
         .unwrap()
-        .image(&locator(model, &base), ImageOptions::default())
+        .image_with(&locator(model, &base), ImageOptions::default())
         .await
         .unwrap();
-    let request = ImageRequest::new("bird".into())
+    let request = ImageRequest::new("bird")
         .with_settings(ImageSettings::default().with_format(ImageFormat::Jpeg));
     assert_eq!(
-        client.generate_image(&request).await.unwrap_err().kind(),
+        client.generate_and_wait(&request).await.unwrap_err().kind(),
         ErrorKind::UnsupportedCapability
     );
     assert!(calls.try_recv().is_err());
@@ -1248,24 +1241,24 @@ async fn fal_image_reference_cardinality_is_explicit_and_consistent() {
             .map(|_| wire::json(json!({"images":[{"url":"https://example.com/result.png"}]})))
             .collect(),
     );
-    let registry = ProviderRegistry::with_builtins()
+    let registry = ProviderRegistry::with_builtin_transports()
         .with_catalog(&catalogue(0, 3).unwrap())
         .unwrap();
     let client = registry
-        .image(&locator(model, &base), ImageOptions::default())
+        .image_with(&locator(model, &base), ImageOptions::default())
         .await
         .unwrap();
-    let plain = ImageRequest::new("bird".into());
+    let plain = ImageRequest::new("bird");
     let count = plain
         .clone()
         .with_settings(ImageSettings::default().with_count(1));
-    client.generate_image(&plain).await.unwrap();
-    client.generate_image(&count).await.unwrap();
+    client.generate_and_wait(&plain).await.unwrap();
+    client.generate_and_wait(&count).await.unwrap();
     let reference = ImageData::Url {
         url: "https://example.com/character.png".into(),
     };
     client
-        .generate_image(&plain.clone().with_references(vec![reference.clone()]))
+        .generate_and_wait(&plain.clone().with_references(vec![reference.clone()]))
         .await
         .unwrap();
     let first_three: Vec<_> = (0..3).map(|_| body(&calls.recv().unwrap())).collect();
@@ -1277,7 +1270,7 @@ async fn fal_image_reference_cardinality_is_explicit_and_consistent() {
     );
     let registry = registry.with_catalog(&catalogue(1, 3).unwrap()).unwrap();
     let client = registry
-        .image(&locator(model, &base), ImageOptions::default())
+        .image_with(&locator(model, &base), ImageOptions::default())
         .await
         .unwrap();
     for invalid in [
@@ -1286,11 +1279,11 @@ async fn fal_image_reference_cardinality_is_explicit_and_consistent() {
         plain.clone().with_provider_config(json!({"image_urls":[]})),
         plain.clone().with_references(vec![reference; 4]),
     ] {
-        assert!(client.generate_image(&invalid).await.is_err());
+        assert!(client.generate_and_wait(&invalid).await.is_err());
     }
     assert!(calls.try_recv().is_err());
     client
-        .generate_image(
+        .generate_and_wait(
             &plain.with_provider_config(json!({"image_urls":["https://example.com/native.png"]})),
         )
         .await

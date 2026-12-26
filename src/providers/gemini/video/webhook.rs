@@ -1,6 +1,6 @@
 //! Optional Standard Webhooks verification for project-registered Gemini video callbacks.
 use super::{super::media, response};
-use crate::video::{VideoData, VideoEvent, VideoJobStatus, VideoOptions, VideoResponse};
+use crate::video::{VideoData, VideoEvent, VideoEventStatus, VideoOptions, VideoResponse};
 use crate::{ErrorBody, ErrorKind, ModelError, ModelUrl, Provider};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use hmac::{Hmac, Mac};
@@ -192,7 +192,7 @@ fn decode(url: &ModelUrl, body: &[u8], delivery_id: &str) -> Result<VideoEvent, 
     response::video_uri(uri)?;
     Ok(VideoEvent::new(
         id.into(),
-        VideoJobStatus::Succeeded {
+        VideoEventStatus::Succeeded {
             response: VideoResponse::new(vec![VideoData::Url { url: uri.into() }])
                 .with_provider(crate::Provider::Gemini)
                 .with_raw_metadata(json!({"event":raw, "webhook_id":delivery_id})),

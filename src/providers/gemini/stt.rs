@@ -1,6 +1,9 @@
 //! Inline, text-only transcription using Gemini's generateContent audio input contract.
 use super::media;
-use crate::audio::stt::{SttBackend, SttClient, SttOptions, SttRequest, SttResponse};
+use crate::audio::transcription::{
+    TranscriptionBackend, TranscriptionClient, TranscriptionOptions, TranscriptionRequest,
+    TranscriptionResponse,
+};
 use crate::core::error::http;
 use crate::{ModelError, ModelUrl, Provider};
 use serde_json::{Value, json};
@@ -8,21 +11,24 @@ use serde_json::{Value, json};
 struct GeminiSttBackend {
     http: reqwest::Client,
     url: ModelUrl,
-    options: SttOptions,
+    options: TranscriptionOptions,
 }
 
 /// Prepares an independent transcription client; construction performs no provider I/O.
-pub(crate) fn new_stt_client(url: &ModelUrl, options: SttOptions) -> Result<SttClient, ModelError> {
+pub(crate) fn new_stt_client(
+    url: &ModelUrl,
+    options: TranscriptionOptions,
+) -> Result<TranscriptionClient, ModelError> {
     media::config(options.provider_config.as_ref(), None, &[])?;
-    Ok(SttClient::from_backend(GeminiSttBackend {
+    Ok(TranscriptionClient::from_backend(GeminiSttBackend {
         http: media::transport()?,
         url: media::resolved_url(url)?,
         options,
     }))
 }
 
-impl SttBackend for GeminiSttBackend {
-    fn validate(&self, request: &SttRequest) -> Result<(), ModelError> {
+impl TranscriptionBackend for GeminiSttBackend {
+    fn validate(&self, request: &TranscriptionRequest) -> Result<(), ModelError> {
         validate_input(&self.options, request)
             .map(drop)
             .map_err(|error| {
@@ -32,17 +38,15 @@ impl SttBackend for GeminiSttBackend {
             })
     }
 
+    fn supports_submit_headers(&self) -> bool {
+        true
+    }
+
     async fn submit(
         &self,
-        request: &SttRequest,
-    ) -> Result<crate::Submission<SttResponse>, ModelError> {
-        SttBackend::submit_with_headers(self, request, &::http::HeaderMap::new()).await
-    }
-    async fn submit_with_headers(
-        &self,
-        request: &SttRequest,
+        request: &TranscriptionRequest,
         headers: &::http::HeaderMap,
-    ) -> Result<crate::Submission<SttResponse>, ModelError> {
+    ) -> Result<crate::Submission<TranscriptionResponse>, ModelError> {
         let key = self.url.api_key.as_deref().unwrap_or_default();
         let payload = payload(&self.options, request).map_err(|e| {
             e.with_context(Provider::Gemini, "speech-to-text")
@@ -67,7 +71,10 @@ impl SttBackend for GeminiSttBackend {
 }
 
 /// Uses inline audio only and caps the encoded request below the documented 20 MB boundary.
-fn payload(options: &SttOptions, request: &SttRequest) -> Result<Value, ModelError> {
+fn payload(
+    options: &TranscriptionOptions,
+    request: &TranscriptionRequest,
+) -> Result<Value, ModelError> {
     let mime = validate_input(options, request)?;
     let (_, encoded) = request.audio().inline_base64(false)?;
     Ok(json!({
@@ -80,7 +87,10 @@ fn payload(options: &SttOptions, request: &SttRequest) -> Result<Value, ModelErr
 }
 
 /// Checks Gemini's text-only contract without allocating encoded audio in preflight.
-fn validate_input(options: &SttOptions, request: &SttRequest) -> Result<String, ModelError> {
+fn validate_input(
+    options: &TranscriptionOptions,
+    request: &TranscriptionRequest,
+) -> Result<String, ModelError> {
     if request.settings().language().is_some() {
         return Err(ModelError::unsupported(
             Provider::Gemini,
@@ -161,7 +171,7 @@ fn valid_codecs(value: &str) -> bool {
 }
 
 /// Concatenates only completed non-thought text parts; empty or mixed outputs are failures.
-fn decode(raw: Value) -> Result<SttResponse, ModelError> {
+fn decode(raw: Value) -> Result<TranscriptionResponse, ModelError> {
     let mut text = String::new();
     for part in media::parts(&raw)? {
         if media::thought(part, &raw)? {
@@ -184,7 +194,7 @@ fn decode(raw: Value) -> Result<SttResponse, ModelError> {
             &raw,
         ));
     }
-    let mut output = SttResponse::new(text).with_provider(crate::Provider::Gemini);
+    let mut output = TranscriptionResponse::new(text).with_provider(crate::Provider::Gemini);
     output.provider_model = raw["modelVersion"].as_str().map(str::to_owned);
     output.usage = media::token_usage(&raw)?;
     Ok(output.with_raw_metadata(raw))

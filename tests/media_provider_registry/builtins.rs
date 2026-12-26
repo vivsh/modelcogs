@@ -1,6 +1,6 @@
 use super::http::serve;
 use modelcogs::audio::{
-    tts::{TtsOptions, TtsRequest},
+    speech::{SpeechOptions, SpeechRequest},
     voice::Voice,
 };
 use serde_json::{Value, json};
@@ -13,20 +13,20 @@ async fn builtin_speech_wire_matches_legacy() {
         let (base, requests) = serve(200, "synthetic-audio");
         let raw = format!("openai:///tts-1?api_key_env=PATH&base_url={base}");
         let options = {
-            let mut value = TtsOptions::default();
+            let mut value = SpeechOptions::default();
             value.provider_config = Some(json!({"speed":0.8}));
             value
         };
         let client = if registered {
             crate::catalog_fixture::registry()
-                .tts(&raw, options)
+                .speech_with(&raw, options)
                 .await
                 .unwrap()
         } else {
             options.create(&raw).await.unwrap()
         };
         assert!(requests.try_recv().is_err());
-        let request = TtsRequest::new("Hello".into())
+        let request = SpeechRequest::new("Hello")
             .with_voice(Voice::id("openai", "alloy"))
             .with_provider_config(json!({"speed":1.0}));
         let response = client.finish_speech(&request).await.unwrap();
@@ -55,14 +55,14 @@ async fn builtin_speech_errors_match_legacy() {
         let raw = format!("openai:///tts-1?api_key_env=PATH&base_url={base}");
         let client = if registered {
             crate::catalog_fixture::registry()
-                .tts(&raw, TtsOptions::default())
+                .speech_with(&raw, SpeechOptions::default())
                 .await
                 .unwrap()
         } else {
-            TtsOptions::default().create(&raw).await.unwrap()
+            SpeechOptions::default().create(&raw).await.unwrap()
         };
         let error = client
-            .finish_speech(&TtsRequest::new("hello".into()))
+            .finish_speech(&SpeechRequest::new("hello"))
             .await
             .unwrap_err();
         assert_eq!(error.http_status(), Some(400));
@@ -77,15 +77,18 @@ async fn builtin_speech_errors_match_legacy() {
 /// Multipart settings are shallow-merged before encoding; request settings never produce duplicates.
 #[tokio::test]
 async fn transcription_native_fields_are_unique() {
-    use modelcogs::audio::stt::{SttOptions, SttRequest};
+    use modelcogs::audio::transcription::{TranscriptionOptions, TranscriptionRequest};
     let (base, wire) = super::http::serve(200, r#"{"text":"ok"}"#);
-    let client = SttOptions::default()
+    let client = TranscriptionOptions::default()
         .with_provider_config(serde_json::json!({"language":"en"}))
         .create(&format!("openai:///bound?api_key_env=USER&base_url={base}"))
         .await
         .unwrap();
-    let request = SttRequest::new("audio/wav".into(), vec![1, 2])
-        .with_provider_config(serde_json::json!({"language":"hi"}));
+    let request = TranscriptionRequest::new(modelcogs::audio::generation::AudioData::Bytes {
+        mime_type: "audio/wav".into(),
+        data: vec![1, 2],
+    })
+    .with_provider_config(serde_json::json!({"language":"hi"}));
     assert_eq!(
         client.finish_transcription(&request).await.unwrap().text,
         "ok"

@@ -1,7 +1,7 @@
 //! Gemini-specific single-speaker configuration and generation payloads.
 use super::media;
 use crate::audio::{
-    tts::{TtsOptions, TtsRequest},
+    speech::{SpeechOptions, SpeechRequest},
     voice::VoiceData,
 };
 use crate::{ModelError, ModelUrl, Provider};
@@ -113,7 +113,7 @@ fn validate_language(
 /// Overlays typed controls without modifying native defaults or the caller's request.
 fn effective_speech(
     generation: &mut Value,
-    request: &TtsRequest,
+    request: &SpeechRequest,
     mapping: &crate::catalog::NativeSpeechMapping,
 ) -> Result<(), ModelError> {
     let mut speech = generation
@@ -150,7 +150,7 @@ fn effective_speech(
 }
 
 /// Distinguishes structured Gemini 3.8 style metadata from legacy prompt-based directions.
-fn text(request: &TtsRequest, current: bool) -> Result<Value, ModelError> {
+fn text(request: &SpeechRequest, current: bool) -> Result<Value, ModelError> {
     if request.text_input()?.trim().is_empty()
         || request
             .instructions
@@ -178,8 +178,8 @@ fn text(request: &TtsRequest, current: bool) -> Result<Value, ModelError> {
 /// Produces the documented generateContent request, requesting raw PCM on current models.
 pub(super) fn payload(
     url: &ModelUrl,
-    options: &TtsOptions,
-    request: &TtsRequest,
+    options: &SpeechOptions,
+    request: &SpeechRequest,
 ) -> Result<Value, ModelError> {
     let mapping = model(url)?;
     let settings = request.settings();

@@ -66,11 +66,11 @@ fn cap_reaches_payload() {
 async fn provider_count_is_explicitly_unsupported() {
     let c = client(LlmOptions::default());
     assert!(matches!(
-        c.count_tokens(&[Message::user("x")]).await,
+        c.count_tokens(&[Message::user("x")], &::http::HeaderMap::new()).await,
         Err(error) if error.kind() == crate::core::ErrorKind::UnsupportedCapability
     ));
     assert!(matches!(
-        c.count_content_tokens("x").await,
+        c.count_content_tokens("x", &::http::HeaderMap::new()).await,
         Err(error) if error.kind() == crate::core::ErrorKind::UnsupportedCapability
     ));
 }
@@ -81,7 +81,7 @@ async fn invalid_execution_cap_never_dispatches() {
     let mut c = client(LlmOptions::default());
     c.options.max_output_tokens = Some(0);
     assert!(matches!(
-        c.execute(&[Message::user("x")]).await,
+        c.execute(&[Message::user("x")], &::http::HeaderMap::new()).await,
         Err(error) if error.kind() == crate::core::ErrorKind::Validation
     ));
     assert!(matches!(

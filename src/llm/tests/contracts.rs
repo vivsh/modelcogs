@@ -27,10 +27,14 @@ impl LlmBackend for DummyClient {
         OPTS.get_or_init(LlmOptions::default)
     }
 
-    async fn execute(&self, _messages: &[Message]) -> Result<LlmResponse, ModelError> {
+    async fn execute(
+        &self,
+        _messages: &[Message],
+        _headers: &::http::HeaderMap,
+    ) -> Result<LlmResponse, ModelError> {
         Ok(LlmResponse::new(
             Provider::OpenAi,
-            LlmOutput::Output(serde_json::json!({ "ok": true })),
+            LlmOutput::Json(serde_json::json!({ "ok": true })),
         ))
     }
 }
@@ -209,19 +213,18 @@ fn provider_config_builder_stores_config() {
 /// Verifies decode output text returns plain text when json mode disabled.
 #[test]
 fn decode_output_text_returns_plain_text_when_json_mode_disabled() {
-    assert_eq!(
-        decode_output_text("hello", false).unwrap(),
-        Value::String("hello".into())
+    assert!(
+        matches!(decode_output_text("hello", false).unwrap(), LlmOutput::Text(text) if text == "hello")
     );
 }
 
 /// Verifies decode output text parses json when json mode enabled.
 #[test]
 fn decode_output_text_parses_json_when_json_mode_enabled() {
-    assert_eq!(
-        decode_output_text(r#"{"ok":true}"#, true).unwrap(),
-        serde_json::json!({ "ok": true })
-    );
+    assert!(matches!(
+        decode_output_text(r#""hello""#, true).unwrap(),
+        LlmOutput::Json(Value::String(text)) if text == "hello"
+    ));
 }
 
 /// A public RPITIT factory returns a concrete independently owned client.
@@ -235,7 +238,7 @@ async fn factory_constructs_client() {
         .unwrap();
     assert!(matches!(
         client.execute(&[Message::user("hi")]).await.unwrap().output,
-        LlmOutput::Output(_)
+        LlmOutput::Json(_)
     ));
 }
 
@@ -252,11 +255,11 @@ async fn custom_client_defaults_are_unsupported() {
         Err(error) if error.kind() == crate::core::ErrorKind::UnsupportedCapability
     ));
     assert!(matches!(
-        c.count_tokens(&[Message::user("x")]).await,
+        c.count_tokens(&[Message::user("x")], &::http::HeaderMap::new()).await,
         Err(error) if error.kind() == crate::core::ErrorKind::UnsupportedCapability
     ));
     assert!(matches!(
-        c.count_content_tokens("x").await,
+        c.count_content_tokens("x", &::http::HeaderMap::new()).await,
         Err(error) if error.kind() == crate::core::ErrorKind::UnsupportedCapability
     ));
 }

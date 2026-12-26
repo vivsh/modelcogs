@@ -10,7 +10,7 @@ use super::{
 use crate::{
     JobOperation, JobReceipt, JobStatus, ModelError, ModelUrl, Provider, ProviderCost, Submission,
     audio::{
-        generation::AudioResponse, music::*, sound::*, speech::*, stt::*, voice::Voice,
+        generation::AudioResponse, music::*, sound::*, speech::*, transcription::*, voice::Voice,
         voice_clone::*, voice_design::*,
     },
     embeddings::*,
@@ -121,7 +121,7 @@ impl Bound {
         kind: &JobOperation,
     ) -> Result<(), ModelError> {
         validate_job_id(&receipt.id)
-            .and_then(|()| receipt.validate(self.url.provider().clone(), self.url.model(), kind))
+            .and_then(|()| receipt.validate(self.url.provider(), self.url.model(), kind))
             .map_err(|error| {
                 self.scenario
                     .unexpected(
@@ -273,7 +273,7 @@ impl ModelMock {
                 .with_image_factory(provider.clone(), Factory(self.clone()))?
                 .with_video_factory(provider.clone(), Factory(self.clone()))?
                 .with_speech_factory(provider.clone(), Factory(self.clone()))?
-                .with_stt_factory(provider.clone(), Factory(self.clone()))?
+                .with_transcription_factory(provider.clone(), Factory(self.clone()))?
                 .with_sound_factory(provider.clone(), Factory(self.clone()))?
                 .with_music_factory(provider.clone(), Factory(self.clone()))?
                 .with_voice_design_factory(provider.clone(), Factory(self.clone()))?
@@ -454,7 +454,7 @@ request_mapping!(
 );
 request_mapping!(
     stt_mapping,
-    SttRequest,
+    TranscriptionRequest,
     Stt,
     r,
     r.provider_config.as_ref(),
@@ -478,7 +478,12 @@ request_mapping!(
 );
 mapped_factory!(VideoOptions, VideoClient, VideoOpen, video_mapping);
 mapped_factory!(SpeechOptions, SpeechClient, SpeechOpen, speech_mapping);
-mapped_factory!(SttOptions, SttClient, SttOpen, stt_mapping);
+mapped_factory!(
+    TranscriptionOptions,
+    TranscriptionClient,
+    SttOpen,
+    stt_mapping
+);
 mapped_factory!(SoundOptions, SoundClient, SoundOpen, sound_mapping);
 mapped_factory!(MusicOptions, MusicClient, MusicOpen, music_mapping);
 factory!(EmbeddingOptions, EmbeddingClient, EmbeddingsOpen);
@@ -602,12 +607,12 @@ impl LlmBackend for Llm {
             None,
         )
     }
-    async fn count_tokens(&self, messages: &[Message]) -> Result<TokenCount, ModelError> {
-        self.bound
-            .run_async(Operation::LlmCountTokens, Input::Llm(messages), None)
-            .await
+
+    fn supports_count_tokens_headers(&self) -> bool {
+        true
     }
-    async fn count_tokens_with_headers(
+
+    async fn count_tokens(
         &self,
         messages: &[Message],
         headers: &HeaderMap,
@@ -616,20 +621,16 @@ impl LlmBackend for Llm {
             .run_async(
                 Operation::LlmCountTokens,
                 Input::Llm(messages),
-                Some(headers),
+                (!headers.is_empty()).then_some(headers),
             )
             .await
     }
-    async fn count_content_tokens(&self, content: &str) -> Result<TokenCount, ModelError> {
-        self.bound
-            .run_async(
-                Operation::LlmCountContentTokens,
-                Input::Content(content),
-                None,
-            )
-            .await
+
+    fn supports_count_content_tokens_headers(&self) -> bool {
+        true
     }
-    async fn count_content_tokens_with_headers(
+
+    async fn count_content_tokens(
         &self,
         content: &str,
         headers: &HeaderMap,
@@ -638,52 +639,56 @@ impl LlmBackend for Llm {
             .run_async(
                 Operation::LlmCountContentTokens,
                 Input::Content(content),
-                Some(headers),
+                (!headers.is_empty()).then_some(headers),
             )
             .await
     }
-    async fn execute(&self, messages: &[Message]) -> Result<LlmResponse, ModelError> {
-        self.bound
-            .run_async(Operation::LlmExecute, Input::Llm(messages), None)
-            .await
+
+    fn supports_execute_headers(&self) -> bool {
+        true
     }
-    async fn execute_with_headers(
+
+    async fn execute(
         &self,
         messages: &[Message],
         headers: &HeaderMap,
     ) -> Result<LlmResponse, ModelError> {
         self.bound
-            .run_async(Operation::LlmExecute, Input::Llm(messages), Some(headers))
+            .run_async(
+                Operation::LlmExecute,
+                Input::Llm(messages),
+                (!headers.is_empty()).then_some(headers),
+            )
             .await
     }
-    async fn execute_stream<'a>(
-        &'a self,
-        messages: &[Message],
-    ) -> Result<LlmStream<'a>, ModelError> {
-        self.stream(messages, None).await
+
+    fn supports_stream_headers(&self) -> bool {
+        true
     }
-    async fn execute_stream_with_headers<'a>(
+
+    async fn stream<'a>(
         &'a self,
         messages: &[Message],
         headers: &HeaderMap,
     ) -> Result<LlmStream<'a>, ModelError> {
-        self.stream(messages, Some(headers)).await
+        self.stream(messages, (!headers.is_empty()).then_some(headers))
+            .await
     }
 }
 impl EmbeddingBackend for Bound {
-    async fn embed(&self, request: &EmbedRequest) -> Result<EmbedResponse, ModelError> {
-        self.run_async(Operation::EmbeddingsEmbed, Input::Embed(request), None)
-            .await
+    fn supports_embed_headers(&self) -> bool {
+        true
     }
-    async fn embed_with_headers(
+
+    async fn embed(
         &self,
-        request: &EmbedRequest,
+        request: &EmbeddingRequest,
         headers: &HeaderMap,
-    ) -> Result<EmbedResponse, ModelError> {
+    ) -> Result<EmbeddingResponse, ModelError> {
         self.run_async(
             Operation::EmbeddingsEmbed,
             Input::Embed(request),
-            Some(headers),
+            (!headers.is_empty()).then_some(headers),
         )
         .await
     }
@@ -694,17 +699,17 @@ macro_rules! audio_backend {
         impl $backend for Bound {
             fn validate(&self, request: &$request) -> Result<(), ModelError> { Bound::validate(self, Operation::$validate, Input::$input(request)) }
             fn supports_webhook_url(&self) -> bool { true }
-            async fn submit(&self, request: &$request) -> Result<Submission<$response>, ModelError> {
-                self.submit(Operation::$submit, &$operation, Input::$input(request), None).await
+
+            fn supports_submit_headers(&self) -> bool { true }
+
+            async fn submit(&self, request: &$request, headers: &HeaderMap) -> Result<Submission<$response>, ModelError> {
+                self.submit(Operation::$submit, &$operation, Input::$input(request), (!headers.is_empty()).then_some(headers)).await
             }
-            async fn submit_with_headers(&self, request: &$request, headers: &HeaderMap) -> Result<Submission<$response>, ModelError> {
-                self.submit(Operation::$submit, &$operation, Input::$input(request), Some(headers)).await
-            }
-            async fn poll(&self, receipt: &JobReceipt) -> Result<JobStatus<$response>, ModelError> {
-                self.poll(Operation::$poll, &$operation, receipt, None).await
-            }
-            async fn poll_with_headers(&self, receipt: &JobReceipt, headers: &HeaderMap) -> Result<JobStatus<$response>, ModelError> {
-                self.poll(Operation::$poll, &$operation, receipt, Some(headers)).await
+
+            fn supports_poll_headers(&self) -> bool { true }
+
+            async fn poll(&self, receipt: &JobReceipt, headers: &HeaderMap) -> Result<JobStatus<$response>, ModelError> {
+                self.poll(Operation::$poll, &$operation, receipt, (!headers.is_empty()).then_some(headers)).await
             }
             $($extra)*
         }
@@ -722,10 +727,10 @@ audio_backend!(
     JobOperation::Speech
 );
 audio_backend!(
-    SttBackend,
+    TranscriptionBackend,
     Stt,
-    SttRequest,
-    SttResponse,
+    TranscriptionRequest,
+    TranscriptionResponse,
     SttValidate,
     SttSubmit,
     SttPoll,
@@ -788,28 +793,31 @@ impl MusicBackend for Bound {
     fn supports_webhook_url(&self) -> bool {
         true
     }
-    async fn submit(
-        &self,
-        request: &MusicRequest,
-    ) -> Result<Submission<AudioResponse>, ModelError> {
-        self.submit_music(request, None).await
+
+    fn supports_submit_headers(&self) -> bool {
+        true
     }
-    async fn submit_with_headers(
+
+    async fn submit(
         &self,
         request: &MusicRequest,
         headers: &HeaderMap,
     ) -> Result<Submission<AudioResponse>, ModelError> {
-        self.submit_music(request, Some(headers)).await
+        self.submit_music(request, (!headers.is_empty()).then_some(headers))
+            .await
     }
-    async fn poll(&self, receipt: &JobReceipt) -> Result<JobStatus<AudioResponse>, ModelError> {
-        self.poll_music(receipt, None).await
+
+    fn supports_poll_headers(&self) -> bool {
+        true
     }
-    async fn poll_with_headers(
+
+    async fn poll(
         &self,
         receipt: &JobReceipt,
         headers: &HeaderMap,
     ) -> Result<JobStatus<AudioResponse>, ModelError> {
-        self.poll_music(receipt, Some(headers)).await
+        self.poll_music(receipt, (!headers.is_empty()).then_some(headers))
+            .await
     }
 }
 
@@ -835,24 +843,10 @@ audio_backend!(
     VoiceDesignSubmit,
     VoiceDesignPoll,
     JobOperation::VoiceDesign { transcript: None },
-    async fn register_voice(
-        &self,
-        preview: &VoicePreview,
-        name: &str,
-        config: Option<&serde_json::Value>,
-    ) -> Result<Voice, ModelError> {
-        self.run_async(
-            Operation::VoiceDesignRegister,
-            Input::VoiceRegister {
-                preview,
-                name,
-                config,
-            },
-            None,
-        )
-        .await
+    fn supports_register_voice_headers(&self) -> bool {
+        true
     },
-    async fn register_voice_with_headers(
+    async fn register_voice(
         &self,
         preview: &VoicePreview,
         name: &str,
@@ -866,7 +860,7 @@ audio_backend!(
                 name,
                 config,
             },
-            Some(headers),
+            (!headers.is_empty()).then_some(headers),
         )
         .await
     }
@@ -879,29 +873,32 @@ impl VideoBackend for Bound {
     fn supports_webhook_url(&self) -> bool {
         true
     }
-    async fn submit(&self, request: &VideoRequest) -> Result<JobReceipt, ModelError> {
-        let receipt = self
-            .run_async(Operation::VideoSubmit, Input::Video(request), None)
-            .await?;
-        self.receipt(&receipt, Operation::VideoSubmit, &JobOperation::Video)?;
-        Ok(receipt)
+
+    fn supports_submit_headers(&self) -> bool {
+        true
     }
-    async fn submit_with_headers(
+
+    async fn submit(
         &self,
         request: &VideoRequest,
         headers: &HeaderMap,
     ) -> Result<JobReceipt, ModelError> {
         let receipt = self
-            .run_async(Operation::VideoSubmit, Input::Video(request), Some(headers))
+            .run_async(
+                Operation::VideoSubmit,
+                Input::Video(request),
+                (!headers.is_empty()).then_some(headers),
+            )
             .await?;
         self.receipt(&receipt, Operation::VideoSubmit, &JobOperation::Video)?;
         Ok(receipt)
     }
-    async fn poll(&self, receipt: &JobReceipt) -> Result<JobStatus<VideoResponse>, ModelError> {
-        self.poll(Operation::VideoPoll, &JobOperation::Video, receipt, None)
-            .await
+
+    fn supports_poll_headers(&self) -> bool {
+        true
     }
-    async fn poll_with_headers(
+
+    async fn poll(
         &self,
         receipt: &JobReceipt,
         headers: &HeaderMap,
@@ -910,7 +907,7 @@ impl VideoBackend for Bound {
             Operation::VideoPoll,
             &JobOperation::Video,
             receipt,
-            Some(headers),
+            (!headers.is_empty()).then_some(headers),
         )
         .await
     }
@@ -940,11 +937,12 @@ impl ImageBackend for Bound {
             Input::ImagePlan(ImagePlan::new(request, reference_count)),
         )
     }
-    async fn generate_image(&self, request: &ImageRequest) -> Result<ImageResponse, ModelError> {
-        self.run_async(Operation::ImageGenerate, Input::Image(request), None)
-            .await
+
+    fn supports_generate_and_wait_headers(&self) -> bool {
+        true
     }
-    async fn generate_image_with_headers(
+
+    async fn generate_and_wait(
         &self,
         request: &ImageRequest,
         headers: &HeaderMap,
@@ -952,23 +950,16 @@ impl ImageBackend for Bound {
         self.run_async(
             Operation::ImageGenerate,
             Input::Image(request),
-            Some(headers),
+            (!headers.is_empty()).then_some(headers),
         )
         .await
     }
+
+    fn supports_submit_headers(&self) -> bool {
+        true
+    }
+
     async fn submit(
-        &self,
-        request: &ImageRequest,
-    ) -> Result<Submission<ImageResponse>, ModelError> {
-        self.submit(
-            Operation::ImageSubmit,
-            &IMAGE_JOB,
-            Input::Image(request),
-            None,
-        )
-        .await
-    }
-    async fn submit_with_headers(
         &self,
         request: &ImageRequest,
         headers: &HeaderMap,
@@ -977,21 +968,27 @@ impl ImageBackend for Bound {
             Operation::ImageSubmit,
             &IMAGE_JOB,
             Input::Image(request),
-            Some(headers),
+            (!headers.is_empty()).then_some(headers),
         )
         .await
     }
-    async fn poll(&self, receipt: &JobReceipt) -> Result<JobStatus<ImageResponse>, ModelError> {
-        self.poll(Operation::ImagePoll, &IMAGE_JOB, receipt, None)
-            .await
+
+    fn supports_poll_headers(&self) -> bool {
+        true
     }
-    async fn poll_with_headers(
+
+    async fn poll(
         &self,
         receipt: &JobReceipt,
         headers: &HeaderMap,
     ) -> Result<JobStatus<ImageResponse>, ModelError> {
-        self.poll(Operation::ImagePoll, &IMAGE_JOB, receipt, Some(headers))
-            .await
+        self.poll(
+            Operation::ImagePoll,
+            &IMAGE_JOB,
+            receipt,
+            (!headers.is_empty()).then_some(headers),
+        )
+        .await
     }
 }
 

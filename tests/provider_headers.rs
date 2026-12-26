@@ -28,8 +28,8 @@ async fn music_calls_own_their_headers() {
         ))
         .await
         .unwrap();
-    let a = MusicRequest::new("rain".into());
-    let b = MusicRequest::new("sun".into());
+    let a = MusicRequest::new("rain");
+    let b = MusicRequest::new("sun");
     let (first, second) = tokio::join!(
         music
             .with_provider_header("X-Correlation-Id", "work A")
@@ -43,9 +43,9 @@ async fn music_calls_own_their_headers() {
     let modelcogs::Submission::Queued(job) = first.unwrap() else {
         panic!("expected queued music")
     };
-    second.unwrap();
-    music.submit(&a).await.unwrap();
-    music
+    let _ = second.unwrap();
+    let _ = music.submit(&a).await.unwrap();
+    let _ = music
         .with_provider_header("X-Correlation-Id", "status C")
         .unwrap()
         .poll(&job)
@@ -151,7 +151,7 @@ async fn llm_generation_streaming_and_counts() {
         let messages = [Message::user("hello")];
         let mut errors = vec![
             tagged().execute(&messages).await.unwrap_err(),
-            tagged().execute_stream(&messages).await.err().unwrap(),
+            tagged().stream(&messages).await.err().unwrap(),
         ];
         if count {
             errors.push(tagged().count_tokens(&messages).await.unwrap_err());
@@ -192,7 +192,7 @@ async fn late_stream_errors_are_private() {
     let mut stream = client
         .with_provider_header("X-Work", PRIVATE)
         .unwrap()
-        .execute_stream(&[Message::user("hello")])
+        .stream(&[Message::user("hello")])
         .await
         .unwrap();
     let error = stream.next().await.unwrap().err().unwrap();
@@ -239,7 +239,7 @@ async fn redirect_does_not_forward_headers() {
 async fn followup_download_and_remote_failure() {
     use modelcogs::{
         JobStatus, Submission,
-        audio::tts::{TtsOptions, TtsRequest},
+        audio::speech::{SpeechOptions, SpeechRequest},
     };
     if !fixture("followup_download_and_remote_failure") {
         return;
@@ -251,14 +251,14 @@ async fn followup_download_and_remote_failure() {
         (200, "audio/wav", "wave".into()),
         json(json!({"status":"COMPLETED","error":PRIVATE})),
     ]);
-    let client = TtsOptions::default()
+    let client = SpeechOptions::default()
         .create(&locator("fal:///fal-ai/kokoro/american-english", &base))
         .await
         .unwrap();
     let Submission::Queued(job) = client
         .with_provider_header("X-Work", "submit")
         .unwrap()
-        .submit(&TtsRequest::new("hi".into()))
+        .submit(&SpeechRequest::new("hi"))
         .await
         .unwrap()
     else {
@@ -316,7 +316,7 @@ macro_rules! check_wire {
 #[tokio::test]
 async fn embedding_image_and_video_transports() {
     use modelcogs::{
-        embeddings::{EmbedRequest, EmbeddingOptions},
+        embeddings::{EmbeddingOptions, EmbeddingRequest},
         images::{ImageOptions, ImageRequest},
         video::{VideoInput, VideoOptions, VideoRequest},
     };
@@ -328,13 +328,17 @@ async fn embedding_image_and_video_transports() {
         "gemini:///gemini-embedding-2",
         "ollama:///embed",
     ] {
-        check_wire!(EmbeddingOptions, model, embed(&EmbedRequest::new("hello")));
+        check_wire!(
+            EmbeddingOptions,
+            model,
+            embed(&EmbeddingRequest::new("hello"))
+        );
     }
     for model in ["fal:///fal-ai/flux/schnell", "gemini:///gemini-3-pro-image"] {
         check_wire!(
             ImageOptions,
             model,
-            generate_image(&ImageRequest::new("hello".into()))
+            generate_and_wait(&ImageRequest::new("hello"))
         );
     }
     for model in [
@@ -344,7 +348,7 @@ async fn embedding_image_and_video_transports() {
         check_wire!(
             VideoOptions,
             model,
-            submit(&VideoRequest::new("hello".into(), VideoInput::TextToVideo))
+            submit(&VideoRequest::new("hello", VideoInput::TextToVideo))
         );
     }
 }
@@ -355,8 +359,8 @@ async fn embedding_image_and_video_transports() {
 async fn audio_transports() {
     use modelcogs::audio::{
         sound::{SoundOptions, SoundRequest},
-        stt::{SttOptions, SttRequest},
-        tts::{TtsOptions, TtsRequest},
+        speech::{SpeechOptions, SpeechRequest},
+        transcription::{TranscriptionOptions, TranscriptionRequest},
         voice::{Voice, VoiceSample},
         voice_clone::{VoiceCloneOptions, VoiceCloneRequest},
         voice_design::{VoiceDesignOptions, VoiceDesignRequest, VoicePreview},
@@ -365,12 +369,12 @@ async fn audio_transports() {
         return;
     }
     for model in ["openai:///tts-1", "gemini:///gemini-3.8-flash-tts"] {
-        check_wire!(TtsOptions, model, submit(&TtsRequest::new("hello".into())));
+        check_wire!(SpeechOptions, model, submit(&SpeechRequest::new("hello")));
     }
     check_wire!(
-        TtsOptions,
+        SpeechOptions,
         "elevenlabs:///eleven_v3",
-        submit(&TtsRequest::new("hello".into()).with_voice(Voice::id("elevenlabs", "voice123")))
+        submit(&SpeechRequest::new("hello").with_voice(Voice::id("elevenlabs", "voice123")))
     );
     for model in [
         "openai:///whisper-1",
@@ -378,9 +382,14 @@ async fn audio_transports() {
         "fal:///fal-ai/wizper",
     ] {
         check_wire!(
-            SttOptions,
+            TranscriptionOptions,
             model,
-            submit(&SttRequest::new("audio/wav".into(), b"wave".to_vec()))
+            submit(&TranscriptionRequest::new(
+                modelcogs::audio::generation::AudioData::Bytes {
+                    mime_type: "audio/wav".into(),
+                    data: b"wave".to_vec()
+                }
+            ))
         );
     }
     let description = "A warm and softly spoken adult voice";
@@ -391,10 +400,7 @@ async fn audio_transports() {
         check_wire!(
             VoiceDesignOptions,
             model,
-            submit(&VoiceDesignRequest::new(
-                description.into(),
-                "Hello. ".repeat(20)
-            ))
+            submit(&VoiceDesignRequest::new(description, "Hello. ".repeat(20)))
         );
     }
     let sample = VoiceSample::new(modelcogs::audio::generation::AudioData::Bytes {
@@ -402,8 +408,8 @@ async fn audio_transports() {
         data: b"wave".to_vec(),
     })
     .with_transcript("hello");
-    let preview = VoicePreview::new(sample.clone(), "elevenlabs/voice-design".into())
-        .with_registration_token("preview123".into());
+    let preview = VoicePreview::new(sample.clone(), "elevenlabs/voice-design")
+        .with_registration_token("preview123");
     check_wire!(
         VoiceDesignOptions,
         "elevenlabs:///eleven_ttv_v3",
@@ -422,12 +428,12 @@ async fn audio_transports() {
     check_wire!(
         VoiceCloneOptions,
         "elevenlabs:///ivc",
-        submit(&request.with_name("name".into()))
+        submit(&request.with_name("name"))
     );
     check_wire!(
         SoundOptions,
         "fal:///fal-ai/elevenlabs/sound-effects/v2",
-        submit(&SoundRequest::new("rain".into()))
+        submit(&SoundRequest::new("rain"))
     );
 }
 

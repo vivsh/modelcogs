@@ -1,1 +1,1 @@
-{"id":"001","provider":"Fal","provider_model":"studio/illustration","operation":{"image":{"count":1,"format":"png"}},"status_url":null,"response_url":null,"cancel_url":null,"raw_metadata":null}
+{"version":"1","id":"001","provider":"Fal","provider_model":"studio/illustration","operation":{"kind":"image","count":1,"format":"png"}}

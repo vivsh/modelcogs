@@ -13,6 +13,7 @@ fn endpoint_uses_chat_completions() {
 #[test]
 fn payload_uses_openrouter_model_slug() {
     let payload = build_payload(
+        &Provider::OpenRouter,
         "openai/gpt-5.2",
         &LlmOptions::default(),
         &[Message::user("hi")],
@@ -26,6 +27,7 @@ fn payload_uses_openrouter_model_slug() {
 #[test]
 fn payload_with_schema_uses_openrouter_json_schema_shape() {
     let payload = build_payload(
+        &Provider::OpenRouter,
         "openai/gpt-5.2",
         &LlmOptions::default().with_output_schema(json!({
             "type": "object",
@@ -66,7 +68,7 @@ fn maps_tool_call_response() {
             }
         }]
     });
-    let mapped = map_response(response, false).unwrap();
+    let mapped = map_response(&Provider::OpenRouter, response, false).unwrap();
     assert_eq!(mapped.provider, Provider::OpenRouter);
     assert_eq!(mapped.usage.unwrap().total(), Some(14));
     match mapped.output {

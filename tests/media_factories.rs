@@ -5,8 +5,8 @@ mod http;
 use modelcogs::audio::{
     music::{MusicClient, MusicOptions, MusicRequest},
     sound::{SoundClient, SoundOptions, SoundRequest},
-    stt::{SttClient, SttOptions, SttRequest},
-    tts::{TtsClient, TtsOptions, TtsRequest},
+    speech::{SpeechClient, SpeechOptions, SpeechRequest},
+    transcription::{TranscriptionClient, TranscriptionOptions, TranscriptionRequest},
 };
 use modelcogs::images::{ImageClient, ImageOptions, ImageRequest, ImageTranslator};
 use modelcogs::registry::{BuiltinProviderFactory, InputFields, ProviderFactory, ProviderRegistry};
@@ -34,8 +34,8 @@ macro_rules! inspect {
 }
 
 inspect!(ImageOptions, ImageClient, "image");
-inspect!(TtsOptions, TtsClient, "tts");
-inspect!(SttOptions, SttClient, "stt");
+inspect!(SpeechOptions, SpeechClient, "tts");
+inspect!(TranscriptionOptions, TranscriptionClient, "stt");
 inspect!(SoundOptions, SoundClient, "sound");
 inspect!(MusicOptions, MusicClient, "music");
 
@@ -52,9 +52,9 @@ async fn typed_factories_move_only_the_matching_options() {
     let registry = ProviderRegistry::new()
         .with_image_factory(studio.clone(), factory.clone())
         .unwrap()
-        .with_tts_factory(studio.clone(), factory.clone())
+        .with_speech_factory(studio.clone(), factory.clone())
         .unwrap()
-        .with_stt_factory(studio.clone(), factory.clone())
+        .with_transcription_factory(studio.clone(), factory.clone())
         .unwrap()
         .with_sound_factory(studio.clone(), factory.clone())
         .unwrap()
@@ -62,9 +62,9 @@ async fn typed_factories_move_only_the_matching_options() {
         .unwrap()
         .with_image_translator(pattern, ImageTranslator::generate())
         .unwrap()
-        .with_tts_translator(pattern, reject::<TtsRequest>)
+        .with_speech_translator(pattern, reject::<SpeechRequest>)
         .unwrap()
-        .with_stt_translator(pattern, reject::<SttRequest>)
+        .with_transcription_translator(pattern, reject::<TranscriptionRequest>)
         .unwrap()
         .with_sound_translator(pattern, reject::<SoundRequest>)
         .unwrap()
@@ -76,7 +76,7 @@ async fn typed_factories_move_only_the_matching_options() {
         (
             "image",
             registry
-                .image(
+                .image_with(
                     url,
                     ImageOptions::default().with_provider_config(config.clone()),
                 )
@@ -86,9 +86,9 @@ async fn typed_factories_move_only_the_matching_options() {
         (
             "tts",
             registry
-                .tts(
+                .speech_with(
                     url,
-                    TtsOptions::default().with_provider_config(config.clone()),
+                    SpeechOptions::default().with_provider_config(config.clone()),
                 )
                 .await
                 .err(),
@@ -96,9 +96,9 @@ async fn typed_factories_move_only_the_matching_options() {
         (
             "stt",
             registry
-                .stt(
+                .transcription_with(
                     url,
-                    SttOptions::default().with_provider_config(config.clone()),
+                    TranscriptionOptions::default().with_provider_config(config.clone()),
                 )
                 .await
                 .err(),
@@ -106,7 +106,7 @@ async fn typed_factories_move_only_the_matching_options() {
         (
             "sound",
             registry
-                .sound(
+                .sound_with(
                     url,
                     SoundOptions::default().with_provider_config(config.clone()),
                 )
@@ -116,7 +116,7 @@ async fn typed_factories_move_only_the_matching_options() {
         (
             "music",
             registry
-                .music(url, MusicOptions::default().with_provider_config(config))
+                .music_with(url, MusicOptions::default().with_provider_config(config))
                 .await
                 .err(),
         ),
@@ -127,7 +127,7 @@ async fn typed_factories_move_only_the_matching_options() {
     }
     assert_eq!(
         registry
-            .video(url, Default::default())
+            .video_with(url, Default::default())
             .await
             .err()
             .unwrap()
@@ -154,14 +154,14 @@ async fn incompatible_factories_reject_mappings_before_dispatch() {
             .unwrap()
             .with_image_translator("fal:///family/**", ImageTranslator::generate())
             .unwrap()
-            .image("fal:///family/v1", ImageOptions::default())
+            .image_with("fal:///family/v1", ImageOptions::default())
             .await,
         ProviderRegistry::new()
             .with_image_factory(Provider::Ollama, BuiltinProviderFactory)
             .unwrap()
             .with_image_translator("ollama:///image/**", ImageTranslator::generate())
             .unwrap()
-            .image("ollama:///image/model", ImageOptions::default())
+            .image_with("ollama:///image/model", ImageOptions::default())
             .await,
     ] {
         assert_eq!(
@@ -191,11 +191,14 @@ async fn explicit_image_factory_preserves_the_application_mapping() {
         )
         .unwrap();
     let url = format!("fal:///openai/gpt-image-2?base_url={base}&api_key_env=CARGO_PKG_VERSION");
-    let client = registry.image(&url, ImageOptions::default()).await.unwrap();
+    let client = registry
+        .image_with(&url, ImageOptions::default())
+        .await
+        .unwrap();
     drop(registry);
-    let req = ImageRequest::new("Test".into())
+    let req = ImageRequest::new("Test")
         .with_settings(modelcogs::images::ImageSettings::default().with_count(2));
-    let error = client.generate_image(&req).await.unwrap_err();
+    let error = client.generate_and_wait(&req).await.unwrap_err();
     assert_eq!(error.kind(), ErrorKind::InvalidResponse);
     let wire = calls.try_recv().unwrap();
     let body: Value = serde_json::from_str(wire.split_once("\r\n\r\n").unwrap().1).unwrap();
@@ -207,9 +210,9 @@ async fn explicit_image_factory_preserves_the_application_mapping() {
 async fn application_rejection_stops_each_audio_binding() {
     let (base, calls) = http::serve(vec![http::json(json!({}))]);
     let registry = crate::catalog_fixture::registry()
-        .with_tts_translator("fal:///**", reject::<TtsRequest>)
+        .with_speech_translator("fal:///**", reject::<SpeechRequest>)
         .unwrap()
-        .with_stt_translator("fal:///**", reject::<SttRequest>)
+        .with_transcription_translator("fal:///**", reject::<TranscriptionRequest>)
         .unwrap()
         .with_sound_translator("fal:///**", reject::<SoundRequest>)
         .unwrap()
@@ -217,32 +220,34 @@ async fn application_rejection_stops_each_audio_binding() {
         .unwrap();
     let url = |path: &str| format!("fal:///{path}?base_url={base}&api_key_env=CARGO_PKG_VERSION");
     let tts = registry
-        .tts(&url("fal-ai/kokoro/american-english"), Default::default())
+        .speech_with(&url("fal-ai/kokoro/american-english"), Default::default())
         .await
         .unwrap();
     let stt = registry
-        .stt(&url("fal-ai/wizper"), Default::default())
+        .transcription_with(&url("fal-ai/wizper"), Default::default())
         .await
         .unwrap();
     let sound = registry
-        .sound(&url("elevenlabs/sound-effects/v3"), Default::default())
+        .sound_with(&url("elevenlabs/sound-effects/v3"), Default::default())
         .await
         .unwrap();
     let music = registry
-        .music(&url("elevenlabs/music/v2"), Default::default())
+        .music_with(&url("elevenlabs/music/v2"), Default::default())
         .await
         .unwrap();
     for error in [
-        tts.submit(&TtsRequest::new("Hi".into())).await.unwrap_err(),
-        stt.submit(&SttRequest::new("audio/wav".into(), vec![1]))
-            .await
-            .unwrap_err(),
-        sound
-            .submit(&SoundRequest::new("wind".into()))
-            .await
-            .unwrap_err(),
+        tts.submit(&SpeechRequest::new("Hi")).await.unwrap_err(),
+        stt.submit(&TranscriptionRequest::new(
+            modelcogs::audio::generation::AudioData::Bytes {
+                mime_type: "audio/wav".into(),
+                data: vec![1],
+            },
+        ))
+        .await
+        .unwrap_err(),
+        sound.submit(&SoundRequest::new("wind")).await.unwrap_err(),
         music
-            .submit(&MusicRequest::new("fixture".into()))
+            .submit(&MusicRequest::new("fixture"))
             .await
             .unwrap_err(),
     ] {

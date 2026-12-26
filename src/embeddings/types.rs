@@ -6,7 +6,7 @@ use serde_json::Value;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 #[serde(rename_all = "snake_case")]
-pub enum EmbedTaskType {
+pub enum EmbeddingTaskType {
     /// Retrieval corpus documents.
     RetrievalDocument,
     /// Queries used to search a retrieval corpus.
@@ -26,13 +26,13 @@ pub enum EmbedTaskType {
 }
 
 /// Request to generate a text embedding vector.
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Clone, Serialize, Deserialize)]
 #[non_exhaustive]
-pub struct EmbedRequest {
+pub struct EmbeddingRequest {
     /// Text to embed.
     pub input: Vec<String>,
     /// Optional task hint for embedding quality optimization.
-    pub task_type: Option<EmbedTaskType>,
+    pub task_type: Option<EmbeddingTaskType>,
     /// Document title hint, used by providers that support it.
     pub title: Option<String>,
     /// Requests native output dimensionality; vectors are never sliced locally.
@@ -46,9 +46,9 @@ pub struct EmbedRequest {
 }
 
 /// Embedding vector returned by an embedding provider.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 #[non_exhaustive]
-pub struct EmbedResponse {
+pub struct EmbeddingResponse {
     /// Embedding coefficients in the order returned by the provider.
     pub embeddings: Vec<Vec<f32>>,
     /// Aggregate provider-reported usage.
@@ -63,20 +63,54 @@ pub struct EmbedResponse {
     pub(crate) provider_cost: Option<crate::ProviderCost>,
 }
 
-impl EmbedRequest {
+impl EmbeddingRequest {
+    /// Borrows input text in request order.
+    pub fn input(&self) -> &[String] {
+        &self.input
+    }
+    /// Returns the requested vector size.
+    pub fn output_dimensionality(&self) -> Option<u32> {
+        self.output_dimensionality
+    }
+    /// Returns the requested task, if set.
+    pub fn task_type(&self) -> Option<&EmbeddingTaskType> {
+        self.task_type.as_ref()
+    }
+    /// Borrows the document title.
+    pub fn title(&self) -> Option<&str> {
+        self.title.as_deref()
+    }
+    /// Borrows the retrieval instructions.
+    pub fn instructions(&self) -> Option<&str> {
+        self.instructions.as_deref()
+    }
+    /// Returns the explicit truncation control.
+    pub fn truncate(&self) -> Option<bool> {
+        self.truncate
+    }
+    /// Borrows the provider-native overrides.
+    pub fn provider_config(&self) -> Option<&serde_json::Value> {
+        self.provider_config.as_ref()
+    }
+
     /// Builds a one-input request without explicit model controls.
     pub fn new(text: impl Into<String>) -> Self {
         Self::batch([text.into()])
     }
     /// Builds an ordered homogeneous batch; validated when executed.
-    pub fn batch(inputs: impl IntoIterator<Item = String>) -> Self {
+    pub fn batch(inputs: impl IntoIterator<Item = impl Into<String>>) -> Self {
         Self {
-            input: inputs.into_iter().collect(),
-            ..Self::default()
+            input: inputs.into_iter().map(Into::into).collect(),
+            task_type: None,
+            title: None,
+            output_dimensionality: None,
+            instructions: None,
+            truncate: None,
+            provider_config: None,
         }
     }
 }
-impl EmbedResponse {
+impl EmbeddingResponse {
     /// Constructs a response; adapters must validate vector count and dimensions.
     pub fn new(provider: Provider, embeddings: Vec<Vec<f32>>) -> Self {
         Self {
@@ -91,15 +125,15 @@ impl EmbedResponse {
     }
 }
 
-impl EmbedRequest {
+impl EmbeddingRequest {
     /// Sets `task_type` for this value.
-    pub fn with_task_type(mut self, value: EmbedTaskType) -> Self {
+    pub fn with_task_type(mut self, value: EmbeddingTaskType) -> Self {
         self.task_type = Some(value);
         self
     }
     /// Sets `title` for this value.
-    pub fn with_title(mut self, value: String) -> Self {
-        self.title = Some(value);
+    pub fn with_title(mut self, value: impl Into<String>) -> Self {
+        self.title = Some(value.into());
         self
     }
     /// Sets `output_dimensionality` for this value.
@@ -108,8 +142,8 @@ impl EmbedRequest {
         self
     }
     /// Sets `instructions` for this value.
-    pub fn with_instructions(mut self, value: String) -> Self {
-        self.instructions = Some(value);
+    pub fn with_instructions(mut self, value: impl Into<String>) -> Self {
+        self.instructions = Some(value.into());
         self
     }
     /// Sets `truncate` for this value.
@@ -124,7 +158,7 @@ impl EmbedRequest {
     }
 }
 
-impl EmbedResponse {
+impl EmbeddingResponse {
     /// Sets `usage` for this value.
     pub fn with_usage(mut self, value: TokenUsage) -> Self {
         self.usage = Some(value);
@@ -141,3 +175,5 @@ impl EmbedResponse {
         self
     }
 }
+
+crate::core::debug::private_debug!(EmbeddingRequest, EmbeddingResponse);

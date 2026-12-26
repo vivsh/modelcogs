@@ -1,6 +1,6 @@
 use crate::audio::{
-    stt::{SttOptions, SttRequest},
-    tts::{TtsOptions, TtsRequest},
+    speech::{SpeechOptions, SpeechRequest},
+    transcription::{TranscriptionOptions, TranscriptionRequest},
 };
 use crate::images::{ImageOptions, ImageRequest};
 use crate::llm::LlmOptions;
@@ -88,8 +88,8 @@ async fn video(suffix: &str, expected: &str) {
         ))
         .await
         .unwrap();
-    client
-        .submit(&VideoRequest::new("A bird".into(), VideoInput::TextToVideo))
+    let _ = client
+        .submit(&VideoRequest::new("A bird", VideoInput::TextToVideo))
         .await
         .unwrap();
     assert!(
@@ -105,15 +105,20 @@ async fn transcription(suffix: &str, expected: &str) {
     let transcript =
         json!({"candidates":[{"finishReason":"STOP", "content":{"parts":[{"text":"Hello"}]}}]});
     let (base, requests) = serve(200, transcript);
-    let stt = SttOptions::default()
+    let stt = TranscriptionOptions::default()
         .create(&format!(
             "gemini:///gemini-3.8-flash?base_url={base}{suffix}"
         ))
         .await
         .unwrap();
-    stt.finish_transcription(&SttRequest::new("audio/wav".into(), vec![1]))
-        .await
-        .unwrap();
+    stt.finish_transcription(&TranscriptionRequest::new(
+        crate::audio::generation::AudioData::Bytes {
+            mime_type: "audio/wav".into(),
+            data: vec![1],
+        },
+    ))
+    .await
+    .unwrap();
     assert!(
         requests
             .try_recv()
@@ -126,13 +131,13 @@ async fn transcription(suffix: &str, expected: &str) {
 async fn speech(suffix: &str, expected: &str) {
     let speech = json!({"candidates":[{"finishReason":"STOP", "content":{"parts":[{"inlineData":{"mimeType":"audio/l16", "data":"AQA="}}]}}]});
     let (base, requests) = serve(200, speech);
-    let tts = TtsOptions::default()
+    let tts = SpeechOptions::default()
         .create(&format!(
             "gemini:///gemini-2.5-flash-preview-tts?base_url={base}{suffix}"
         ))
         .await
         .unwrap();
-    tts.finish_speech(&TtsRequest::new("Hello".into()))
+    tts.finish_speech(&SpeechRequest::new("Hello"))
         .await
         .unwrap();
     assert!(
@@ -157,7 +162,7 @@ async fn image(suffix: &str, expected: &str) {
         .await
         .unwrap();
     client
-        .generate_image(&ImageRequest::new("A bird".into()))
+        .generate_and_wait(&ImageRequest::new("A bird"))
         .await
         .unwrap();
     assert!(
@@ -181,12 +186,12 @@ async fn missing(case: &str) {
         ErrorKind::Validation
     };
     let errors = [
-        SttOptions::default()
+        TranscriptionOptions::default()
             .create(&format!("gemini:///gemini-3.8-flash{suffix}"))
             .await
             .err()
             .unwrap(),
-        TtsOptions::default()
+        SpeechOptions::default()
             .create(&format!("gemini:///gemini-2.5-flash-preview-tts{suffix}"))
             .await
             .err()

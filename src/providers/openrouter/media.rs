@@ -6,7 +6,9 @@ pub(crate) use stt::new_stt_client;
 use super::{DEFAULT_API_KEY_ENV, DEFAULT_BASE_URL};
 use crate::audio::generation::{AudioData, AudioResponse};
 use crate::audio::sound::{SoundBackend, SoundClient, SoundOptions, SoundRequest};
-use crate::audio::tts::{TtsBackend, TtsClient, TtsOptions, TtsRequest, TtsResponse};
+use crate::audio::speech::{
+    SpeechBackend, SpeechClient, SpeechOptions, SpeechRequest, SpeechResponse,
+};
 use crate::core::error::http;
 use crate::images::{
     ImageBackend, ImageClient, ImageData, ImageOptions, ImageRequest, ImageResponse,
@@ -55,7 +57,10 @@ pub(crate) fn new_image_client(
 }
 
 /// Builds a model-bound client for the buffered OpenRouter speech endpoint.
-pub(crate) fn new_tts_client(url: &ModelUrl, options: TtsOptions) -> Result<TtsClient, ModelError> {
+pub(crate) fn new_tts_client(
+    url: &ModelUrl,
+    options: SpeechOptions,
+) -> Result<SpeechClient, ModelError> {
     reject_binary_projection(options.translator.as_deref())?;
     OpenRouterMediaClient::new(
         url,
@@ -67,18 +72,18 @@ pub(crate) fn new_tts_client(url: &ModelUrl, options: TtsOptions) -> Result<TtsC
             })
         }),
     )
-    .map(TtsClient::from_backend)
+    .map(SpeechClient::from_backend)
 }
 
 /// Retains the native speech policy with the selected translator, including its voice identity scope.
 struct NativeSpeech {
     binding: Option<Arc<crate::catalog::ProtocolBinding>>,
 }
-impl crate::registry::Translator<TtsRequest> for NativeSpeech {
+impl crate::registry::Translator<SpeechRequest> for NativeSpeech {
     fn translate(
         &self,
         _model: &str,
-        request: &TtsRequest,
+        request: &SpeechRequest,
         fields: &mut InputFields,
     ) -> Result<(), ModelError> {
         speech::openrouter(
@@ -265,10 +270,10 @@ fn validate_image_mapping(
             mapping.format_field.as_deref().unwrap_or("output_format"),
         ),
         (
-            settings.canvas().is_some() || settings.resolution().is_some(),
+            settings.geometry().is_some() || settings.resolution().is_some(),
             "size",
         ),
-        (settings.canvas().is_some(), "aspect_ratio"),
+        (settings.geometry().is_some(), "aspect_ratio"),
         (
             matches!(settings.canvas(), Some(crate::images::Canvas::Exact { .. }))
                 || settings.resolution().is_some(),
@@ -296,13 +301,12 @@ impl ImageBackend for OpenRouterMediaClient<crate::registry::translation::ImageM
         .map(drop)
     }
 
-    async fn generate_image(&self, request: &ImageRequest) -> Result<ImageResponse, ModelError> {
-        self.generate_image_with_headers(request, &::http::HeaderMap::new())
-            .await
+    /// Encodes the complete image plan and reads the charge from the raw response.
+    fn supports_generate_and_wait_headers(&self) -> bool {
+        true
     }
 
-    /// Encodes the complete image plan and reads the charge from the raw response.
-    async fn generate_image_with_headers(
+    async fn generate_and_wait(
         &self,
         request: &ImageRequest,
         headers: &::http::HeaderMap,
@@ -329,9 +333,9 @@ impl ImageBackend for OpenRouterMediaClient<crate::registry::translation::ImageM
     }
 }
 
-impl OpenRouterMediaClient<dyn crate::registry::Translator<TtsRequest>> {
+impl OpenRouterMediaClient<dyn crate::registry::Translator<SpeechRequest>> {
     /// Builds the model-bound speech payload for offline validation and submission.
-    fn speech_payload(&self, request: &TtsRequest) -> Result<Value, ModelError> {
+    fn speech_payload(&self, request: &SpeechRequest) -> Result<Value, ModelError> {
         speech::validate_translated_input(
             Provider::OpenRouter,
             &self.model,
@@ -349,20 +353,21 @@ impl OpenRouterMediaClient<dyn crate::registry::Translator<TtsRequest>> {
     }
 }
 
-impl TtsBackend for OpenRouterMediaClient<dyn crate::registry::Translator<TtsRequest>> {
-    fn validate(&self, request: &TtsRequest) -> Result<(), ModelError> {
+impl SpeechBackend for OpenRouterMediaClient<dyn crate::registry::Translator<SpeechRequest>> {
+    fn validate(&self, request: &SpeechRequest) -> Result<(), ModelError> {
         self.speech_payload(request).map(drop)
-    }
-    async fn submit(&self, request: &TtsRequest) -> Result<Submission<TtsResponse>, ModelError> {
-        TtsBackend::submit_with_headers(self, request, &::http::HeaderMap::new()).await
     }
 
     /// Sends the bound speech payload and reads one buffered audio result.
-    async fn submit_with_headers(
+    fn supports_submit_headers(&self) -> bool {
+        true
+    }
+
+    async fn submit(
         &self,
-        request: &TtsRequest,
+        request: &SpeechRequest,
         headers: &::http::HeaderMap,
-    ) -> Result<Submission<TtsResponse>, ModelError> {
+    ) -> Result<Submission<SpeechResponse>, ModelError> {
         let payload = self.speech_payload(request)?;
         let response = http::send(
             self.post(&payload, headers, speech::OPERATION)?,
@@ -432,15 +437,12 @@ impl SoundBackend for OpenRouterMediaClient<dyn crate::registry::Translator<Soun
         self.sound_payload(request).map(drop)
     }
 
-    async fn submit(
-        &self,
-        request: &SoundRequest,
-    ) -> Result<Submission<AudioResponse>, ModelError> {
-        SoundBackend::submit_with_headers(self, request, &::http::HeaderMap::new()).await
+    /// Decodes the buffered effect while retaining the provider request ID.
+    fn supports_submit_headers(&self) -> bool {
+        true
     }
 
-    /// Decodes the buffered effect while retaining the provider request ID.
-    async fn submit_with_headers(
+    async fn submit(
         &self,
         request: &SoundRequest,
         headers: &::http::HeaderMap,
@@ -497,7 +499,7 @@ fn translate_image(
             "binary masked image editing",
         ));
     }
-    if count > 0 || !request.settings().is_empty() {
+    if count > 0 || request.settings().has_portable_controls() {
         let mapping = mapping.ok_or_else(|| {
             ModelError::unsupported(
                 Provider::OpenRouter,

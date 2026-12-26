@@ -1,6 +1,6 @@
 //! Stateless Veo receipt/status decoding with operation routing confined to the bound model.
 use super::{super::media, request};
-use crate::video::{VideoData, VideoJobStatus, VideoResponse};
+use crate::video::{VideoData, VideoEventStatus, VideoResponse};
 use crate::{JobOperation, JobReceipt, ModelError, ModelUrl, Provider};
 use serde_json::Value;
 
@@ -35,7 +35,7 @@ pub(super) fn job(url: &ModelUrl, raw: Value) -> Result<JobReceipt, ModelError> 
         Provider::Gemini,
         request::target_model(url).into(),
         JobOperation::Video,
-    );
+    )?;
     job.status_url = Some(location);
     job.raw_metadata = serde_json::from_slice(&crate::core::error::sanitized_bytes(
         raw.to_string().as_bytes(),
@@ -50,7 +50,7 @@ pub(super) fn status(
     url: &ModelUrl,
     expected: &str,
     raw: Value,
-) -> Result<VideoJobStatus, ModelError> {
+) -> Result<VideoEventStatus, ModelError> {
     if raw["name"].as_str() != Some(expected) {
         return Err(ModelError::invalid(
             "Veo returned a different operation name",
@@ -71,7 +71,7 @@ pub(super) fn status(
                 &raw,
             ));
         }
-        return Ok(VideoJobStatus::Running {
+        return Ok(VideoEventStatus::Running {
             raw_metadata: Some(raw),
         });
     }
@@ -95,7 +95,7 @@ pub(super) fn status(
 }
 
 /// Maps explicit safety filtering to a remote failure and requires nonempty completed videos.
-fn completed(url: &ModelUrl, raw: Value) -> Result<VideoJobStatus, ModelError> {
+fn completed(url: &ModelUrl, raw: Value) -> Result<VideoEventStatus, ModelError> {
     let result = raw
         .pointer("/response/generateVideoResponse")
         .ok_or_else(|| ModelError::invalid("missing Veo generation result", &raw))?;
@@ -121,7 +121,7 @@ fn completed(url: &ModelUrl, raw: Value) -> Result<VideoJobStatus, ModelError> {
             Ok(VideoData::Url { url: uri.into() })
         })
         .collect::<Result<Vec<_>, ModelError>>()?;
-    Ok(VideoJobStatus::Succeeded {
+    Ok(VideoEventStatus::Succeeded {
         response: VideoResponse::new(videos)
             .with_provider(crate::Provider::Gemini)
             .with_raw_metadata(raw),
@@ -129,7 +129,7 @@ fn completed(url: &ModelUrl, raw: Value) -> Result<VideoJobStatus, ModelError> {
 }
 
 /// Keeps provider failure evidence through the existing redaction boundary.
-fn failed(url: &ModelUrl, raw: &Value, message: &str) -> Result<VideoJobStatus, ModelError> {
+fn failed(url: &ModelUrl, raw: &Value, message: &str) -> Result<VideoEventStatus, ModelError> {
     let error = crate::core::error::provider_failure_message(
         Provider::Gemini,
         "video status",
@@ -140,7 +140,7 @@ fn failed(url: &ModelUrl, raw: &Value, message: &str) -> Result<VideoJobStatus, 
     let metadata = error
         .response_body()
         .and_then(|body| serde_json::from_slice(body.bytes()).ok());
-    Ok(VideoJobStatus::Failed {
+    Ok(VideoEventStatus::Failed {
         message: error.message().into(),
         raw_metadata: metadata,
     })

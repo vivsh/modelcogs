@@ -23,11 +23,18 @@ pub trait SoundBackend: Send + Sync {
     fn submit(
         &self,
         request: &SoundRequest,
+        _headers: &::http::HeaderMap,
     ) -> impl Future<Output = Result<Submission<AudioResponse>, ModelError>> + Send;
+
+    /// Whether submit accepts caller-supplied HTTP headers.
+    fn supports_submit_headers(&self) -> bool {
+        false
+    }
     /// Checks the receipt once. A failed check leaves the receipt available for another attempt.
     fn poll(
         &self,
         _receipt: &JobReceipt,
+        _headers: &::http::HeaderMap,
     ) -> impl Future<Output = Result<JobStatus<AudioResponse>, ModelError>> + Send {
         async {
             Err(ModelError::new(
@@ -36,21 +43,10 @@ pub trait SoundBackend: Send + Sync {
             ))
         }
     }
-    /// Performs `submit` with validated headers on its selected HTTP request. Unsupported by default.
-    fn submit_with_headers(
-        &self,
-        _request: &SoundRequest,
-        _headers: &::http::HeaderMap,
-    ) -> impl Future<Output = Result<Submission<AudioResponse>, ModelError>> + Send {
-        async { Err(crate::provider_call::unsupported()) }
-    }
-    /// Performs `poll` with validated headers on its selected HTTP request. Unsupported by default.
-    fn poll_with_headers(
-        &self,
-        _receipt: &JobReceipt,
-        _headers: &::http::HeaderMap,
-    ) -> impl Future<Output = Result<JobStatus<AudioResponse>, ModelError>> + Send {
-        async { Err(crate::provider_call::unsupported()) }
+
+    /// Whether poll accepts caller-supplied HTTP headers.
+    fn supports_poll_headers(&self) -> bool {
+        false
     }
 }
 
@@ -74,6 +70,25 @@ fn validate_request<B: SoundBackend>(
 crate::audio::dispatch::audio_job_client! {
     client: SoundClient, backend: SoundBackend, erased: ErasedSoundBackend,
     request: SoundRequest, submitted: Submission<AudioResponse>, output: AudioResponse,
+    operation: crate::JobOperation::Sound,
+    check: check_submission, check_poll: check_poll,
     /// Checks the bound model, portable controls and callback locally. Submission enforces the same checks.
     validate: validate_request,
+}
+
+fn check_submission(
+    _: &SoundRequest,
+    result: &Submission<AudioResponse>,
+) -> Result<(), ModelError> {
+    if let Submission::Complete(audio) = result {
+        audio.check_output(None, "sound generation")?;
+    }
+    Ok(())
+}
+
+fn check_poll(_: &JobReceipt, status: &JobStatus<AudioResponse>) -> Result<(), ModelError> {
+    if let JobStatus::Succeeded(audio) = status {
+        audio.check_output(None, "sound generation")?;
+    }
+    Ok(())
 }

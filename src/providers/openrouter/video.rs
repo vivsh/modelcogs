@@ -132,12 +132,12 @@ impl VideoBackend for OpenRouterVideoBackend {
         true
     }
 
-    async fn submit(&self, request: &VideoRequest) -> Result<JobReceipt, ModelError> {
-        self.submit_with_headers(request, &HeaderMap::new()).await
+    /// Attaches the target model and callback before submitting a single video request.
+    fn supports_submit_headers(&self) -> bool {
+        true
     }
 
-    /// Attaches the target model and callback before submitting a single video request.
-    async fn submit_with_headers(
+    async fn submit(
         &self,
         request: &VideoRequest,
         headers: &HeaderMap,
@@ -167,12 +167,12 @@ impl VideoBackend for OpenRouterVideoBackend {
         })
     }
 
-    async fn poll(&self, receipt: &JobReceipt) -> Result<JobStatus<VideoResponse>, ModelError> {
-        self.poll_with_headers(receipt, &HeaderMap::new()).await
+    /// Verifies the saved route and reads its status without translating or resubmitting.
+    fn supports_poll_headers(&self) -> bool {
+        true
     }
 
-    /// Verifies the saved route and reads its status without translating or resubmitting.
-    async fn poll_with_headers(
+    async fn poll(
         &self,
         receipt: &JobReceipt,
         headers: &HeaderMap,

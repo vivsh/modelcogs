@@ -71,17 +71,11 @@ impl ExecuteLocal<DetectFaces<'_>> for OnnxFaces {
             ModelKind::Human => 0.6,
             ModelKind::Anime => 0.278,
         });
-        if !(0.0..=1.0).contains(&min_score) {
-            return Err(invalid(
-                DETECT,
-                "face confidence must be between zero and one",
-            ));
-        }
         let pixels = codec::decode(DETECT, LocalStage::Validation, 0, request.input()).await?;
         let plan = Arc::clone(&self.plan);
         tokio::task::spawn_blocking(move || detect(&plan, kind, pixels, min_score))
             .await
-            .map_err(|err| io_error(DETECT, LocalStage::Render, std::io::Error::other(err)))?
+            .map_err(|err| io_error(DETECT, LocalStage::Inference, std::io::Error::other(err)))?
             .map_err(|err| err.with_local_input_index(0))
     }
 }
@@ -158,7 +152,7 @@ fn validate_output(model: &TypedModel, index: usize, shape: [usize; 3]) -> Resul
 }
 
 fn inference_error(message: impl Into<String>) -> ModelError {
-    VisionDiagnostic::new(LocalStage::Render, LocalIssue::ModelInference).error(DETECT, message)
+    VisionDiagnostic::new(LocalStage::Inference, LocalIssue::ModelInference).error(DETECT, message)
 }
 
 /// Inference and preprocessing run on the blocking pool. All input and output tensors are request-local.
@@ -177,7 +171,7 @@ fn detect(
         ModelKind::Anime => (SIDE, SIDE),
     };
     let pixels = geometry::resize(pixels, w, h)
-        .map_err(|err| codec::failure(DETECT, LocalStage::Render, Some(0), err))?;
+        .map_err(|err| codec::failure(DETECT, LocalStage::Preprocessing, Some(0), err))?;
     let mut input = vec![0.0; 3 * PLANES];
     let (channels, scale) = match kind {
         ModelKind::Human => ([2, 1, 0], 1.0),

@@ -4,7 +4,7 @@ use serde_json::json;
 /// Build the shared generation/counting payload without making provider calls.
 fn payload(model: &str, thinking: Option<ThinkingLevel>, minimal: bool) -> Value {
     let client = Gemini::with_model("test", GeminiModel::Custom(model.into())).unwrap();
-    let mut options = LlmOptions::default().with_thinking(thinking);
+    let mut options = LlmOptions::default().with_optional_thinking_for_test(thinking);
     options.translator = crate::catalog::fixture_llm_policy(model);
     serde_json::to_value(
         request::build_request(&client, model, &options, &[Message::user("hello")], minimal)
@@ -107,7 +107,7 @@ fn custom_thinking_values_are_applied_to_the_wire() {
             json!({"thinkingLevel":"LOW"}),
         ),
     ] {
-        let mut options = LlmOptions::default().with_thinking(Some(ThinkingLevel::Medium));
+        let mut options = LlmOptions::default().with_thinking(ThinkingLevel::Medium);
         options.translator = Some(std::sync::Arc::new(
             LlmTranslator::default().with_thinking(mapping),
         ));

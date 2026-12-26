@@ -167,7 +167,7 @@ async fn fal_image_keeps_units_distinct_from_money() {
     url.api_key = Some("test-key".into());
     let client = crate::providers::create_image_client(&url, ImageOptions::default()).unwrap();
     let response = client
-        .generate_image(&ImageRequest::new("garden".into()))
+        .generate_and_wait(&ImageRequest::new("garden"))
         .await
         .unwrap();
     assert_eq!(response.provider_request_id(), Some("fal-generation-42"));
@@ -179,7 +179,7 @@ async fn fal_image_keeps_units_distinct_from_money() {
 async fn elevenlabs_character_cost_is_not_money() {
     use crate::GenerationMetadata;
     use crate::audio::{
-        tts::{TtsOptions, TtsRequest},
+        speech::{SpeechOptions, SpeechRequest},
         voice::Voice,
     };
 
@@ -193,11 +193,9 @@ async fn elevenlabs_character_cost_is_not_money() {
         let mut url = crate::catalog::fixture_url("elevenlabs:///eleven_v3").unwrap();
         url.base_url = Some(base);
         url.api_key = Some("test-key".into());
-        let client = crate::providers::create_tts_client(&url, TtsOptions::default()).unwrap();
+        let client = crate::providers::create_tts_client(&url, SpeechOptions::default()).unwrap();
         let crate::Submission::Complete(response) = client
-            .submit(
-                &TtsRequest::new("Hello".into()).with_voice(Voice::id("elevenlabs", "voice123")),
-            )
+            .submit(&SpeechRequest::new("Hello").with_voice(Voice::id("elevenlabs", "voice123")))
             .await
             .unwrap()
         else {

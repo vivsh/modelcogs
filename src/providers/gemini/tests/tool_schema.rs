@@ -6,8 +6,8 @@ use serde_json::json;
 /// Reproduces nested integer choices while covering other non-string enum values.
 fn tool() -> ToolDefinition {
     ToolDefinition::new(
-        "productivity".into(),
-        "Read synthetic productivity".into(),
+        "productivity",
+        "Read synthetic productivity",
         json!({
             "type":"object", "properties":{"query":{"type":"object", "properties":{
                 "status":{"$ref":"#/$defs/Status"},
@@ -71,14 +71,14 @@ async fn numeric_choices_survive_generation_and_streaming_wire() -> Result<(), M
         let client = client(&base);
         let messages = [Message::user("hello")];
         if streaming {
-            let mut stream = client.execute_stream(&messages).await?;
+            let mut stream = client.stream(&messages, &::http::HeaderMap::new()).await?;
             let mut completed = false;
             while let Some(event) = stream.next().await {
                 completed |= matches!(event?, LlmEvent::Completed { .. });
             }
             assert!(completed);
         } else {
-            client.execute(&messages).await?;
+            client.execute(&messages, &::http::HeaderMap::new()).await?;
         }
         let wire = requests.try_recv().unwrap();
         let payload: Value = serde_json::from_str(wire.split_once("\r\n\r\n").unwrap().1).unwrap();
@@ -94,7 +94,7 @@ async fn numeric_choices_survive_native_count_wire() -> Result<(), ModelError> {
     let client = client(&base);
     assert_eq!(
         client
-            .count_tokens(&[Message::user("hello")])
+            .count_tokens(&[Message::user("hello")], &::http::HeaderMap::new())
             .await?
             .input_tokens,
         7

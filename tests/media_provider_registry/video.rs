@@ -28,25 +28,25 @@ impl ProviderFactory<VideoOptions> for VideoFixture {
 }
 
 impl VideoBackend for Client {
-    async fn submit(&self, _: &VideoRequest) -> Result<JobReceipt, ModelError> {
+    async fn submit(
+        &self,
+        _: &VideoRequest,
+        _headers: &::http::HeaderMap,
+    ) -> Result<JobReceipt, ModelError> {
         self.submissions.fetch_add(1, Ordering::SeqCst);
-        Ok({
-            let mut value = JobReceipt::new(
-                "job-1".into(),
-                self.url.provider().clone(),
-                self.url.model().into(),
-                JobOperation::Video,
-            );
-
-            value.status_url = None;
-            value.response_url = None;
-            value.cancel_url = None;
-            value.raw_metadata = None;
-            value
-        })
+        JobReceipt::new(
+            "job-1".into(),
+            self.url.provider().clone(),
+            self.url.model().into(),
+            JobOperation::Video,
+        )
     }
-    async fn poll(&self, job: &JobReceipt) -> Result<JobStatus<VideoResponse>, ModelError> {
-        let job_id = &job.id;
+    async fn poll(
+        &self,
+        job: &JobReceipt,
+        _headers: &::http::HeaderMap,
+    ) -> Result<JobStatus<VideoResponse>, ModelError> {
+        let job_id = job.id();
         assert_eq!(job_id, "job-1");
         match self.url.model() {
             "pending" => Ok(JobStatus::Running { retry_after: None }),
@@ -82,17 +82,22 @@ async fn external_video_identity_and_lifecycle() {
     let count = Arc::new(AtomicUsize::new(0));
     let registry = registry(&count);
     let client = registry
-        .video("acme:///clip", VideoOptions::default())
+        .video_with("acme:///clip", VideoOptions::default())
         .await
         .unwrap();
     assert_eq!(count.load(Ordering::SeqCst), 0);
     drop(registry);
-    let job = client.submit(&VideoRequest::default()).await.unwrap();
-    assert_eq!(job.provider, Provider::External("acme".into()));
+    let job = client
+        .submit(&VideoRequest::new("", VideoInput::TextToVideo))
+        .await
+        .unwrap()
+        .into_receipt()
+        .unwrap();
+    assert_eq!(job.provider(), &Provider::External("acme".into()));
     let value = serde_json::to_value(&job).unwrap();
     assert_eq!(value["provider"], json!({"External":"acme"}));
     let restored: JobReceipt = serde_json::from_value(value).unwrap();
-    assert_eq!(restored.provider, job.provider);
+    assert_eq!(restored.provider(), job.provider());
     assert!(matches!(
         client.poll(&restored).await.unwrap(),
         JobStatus::Succeeded(_)
@@ -111,10 +116,15 @@ async fn video_generation_never_resubmits() {
     for model in ["clip", "failed", "pending"] {
         let count = Arc::new(AtomicUsize::new(0));
         let client = registry(&count)
-            .video(&format!("acme:///{model}"), VideoOptions::default())
+            .video_with(&format!("acme:///{model}"), VideoOptions::default())
             .await
             .unwrap();
-        let job = client.submit(&VideoRequest::default()).await.unwrap();
+        let job = client
+            .submit(&VideoRequest::new("", VideoInput::TextToVideo))
+            .await
+            .unwrap()
+            .into_receipt()
+            .unwrap();
         match client.poll(&job).await.unwrap() {
             JobStatus::Running { .. } => assert_eq!(model, "pending"),
             JobStatus::Failed(error) => {

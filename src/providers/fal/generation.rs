@@ -110,14 +110,11 @@ impl<const CUSTOM: bool> SoundBackend
         true
     }
 
-    /// Validates and submits one sound-effects request.
-    async fn submit(
-        &self,
-        request: &SoundRequest,
-    ) -> Result<Submission<AudioResponse>, ModelError> {
-        SoundBackend::submit_with_headers(self, request, &::http::HeaderMap::new()).await
+    fn supports_submit_headers(&self) -> bool {
+        true
     }
-    async fn submit_with_headers(
+
+    async fn submit(
         &self,
         request: &SoundRequest,
         headers: &::http::HeaderMap,
@@ -138,10 +135,12 @@ impl<const CUSTOM: bool> SoundBackend
         .await
         .map(Submission::Queued)
     }
-    async fn poll(&self, job: &JobReceipt) -> Result<JobStatus<AudioResponse>, ModelError> {
-        SoundBackend::poll_with_headers(self, job, &::http::HeaderMap::new()).await
+
+    fn supports_poll_headers(&self) -> bool {
+        true
     }
-    async fn poll_with_headers(
+
+    async fn poll(
         &self,
         job: &JobReceipt,
         headers: &::http::HeaderMap,
@@ -187,14 +186,11 @@ impl<const CUSTOM: bool> MusicBackend
         true
     }
 
-    /// Validates and submits one music request.
-    async fn submit(
-        &self,
-        request: &MusicRequest,
-    ) -> Result<Submission<AudioResponse>, ModelError> {
-        MusicBackend::submit_with_headers(self, request, &::http::HeaderMap::new()).await
+    fn supports_submit_headers(&self) -> bool {
+        true
     }
-    async fn submit_with_headers(
+
+    async fn submit(
         &self,
         request: &MusicRequest,
         headers: &::http::HeaderMap,
@@ -217,10 +213,12 @@ impl<const CUSTOM: bool> MusicBackend
         .await
         .map(Submission::Queued)
     }
-    async fn poll(&self, job: &JobReceipt) -> Result<JobStatus<AudioResponse>, ModelError> {
-        MusicBackend::poll_with_headers(self, job, &::http::HeaderMap::new()).await
+
+    fn supports_poll_headers(&self) -> bool {
+        true
     }
-    async fn poll_with_headers(
+
+    async fn poll(
         &self,
         job: &JobReceipt,
         headers: &::http::HeaderMap,
@@ -315,10 +313,10 @@ fn apply_music_duration(
     payload: &mut Map<String, Value>,
     prompt: &mut String,
 ) -> Result<(), ModelError> {
-    let requirement = request.settings().duration();
-    let seconds = requirement
-        .map(MusicDuration::seconds)
-        .or(request.duration_seconds);
+    let duration = request.settings().duration();
+    let requirement =
+        duration.filter(|value| !matches!(value, MusicDuration::ModelDefaultSeconds(_)));
+    let seconds = duration.map(MusicDuration::seconds);
     match &mapping.duration {
         NativeMusicDuration::Target { mapping: duration }
         | NativeMusicDuration::Max { mapping: duration } => {
@@ -370,8 +368,8 @@ fn apply_instrumental(
     payload: &mut Map<String, Value>,
     prompt: &mut String,
 ) -> Result<(), ModelError> {
-    let requirement = request.settings().instrumental();
-    let instrumental = requirement.or(request.instrumental);
+    let requirement = request.settings().instrumental_requirement();
+    let instrumental = request.settings().instrumental();
     match &mapping.instrumental {
         NativeInstrumental::Flag { field } => {
             if requirement.is_some() {

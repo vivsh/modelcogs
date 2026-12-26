@@ -34,7 +34,7 @@ impl NativeImageMapping {
         settings: &ImageSettings,
         fields: &mut InputFields,
     ) -> Result<(), ModelError> {
-        if let Some(canvas) = settings.canvas() {
+        if let Some(canvas) = settings.geometry() {
             self.canvas.write(fields, canvas)?;
         }
         if let Some(resolution) = settings.resolution() {

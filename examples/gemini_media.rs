@@ -2,8 +2,8 @@
 //! Running this example only constructs clients; no provider generation is performed.
 use modelcogs::ModelError;
 use modelcogs::audio::{
-    stt::{SttOptions, SttRequest},
-    tts::{TtsOptions, TtsRequest},
+    speech::{SpeechOptions, SpeechRequest},
+    transcription::{TranscriptionOptions, TranscriptionRequest},
     voice::Voice,
 };
 use modelcogs::images::{ImageOptions, ImageRequest};
@@ -15,10 +15,10 @@ async fn main() -> Result<(), ModelError> {
     let _chat = LlmOptions::default()
         .create("gemini:///gemini-3.8-flash")
         .await?;
-    let _stt = SttOptions::default()
+    let _stt = TranscriptionOptions::default()
         .create("gemini:///gemini-3.8-flash")
         .await?;
-    let _tts = TtsOptions::default()
+    let _tts = SpeechOptions::default()
         .create("gemini:///gemini-3.8-flash-tts")
         .await?;
     let _images = ImageOptions::default()
@@ -31,26 +31,32 @@ async fn main() -> Result<(), ModelError> {
 /// Demonstrates paid operations for consumer integration; main deliberately does not invoke this.
 /// Requires encoded audio with the supplied MIME type and explicit permission to generate remotely.
 pub async fn generate_media(mime: String, audio: Vec<u8>) -> Result<(), ModelError> {
-    let stt = SttOptions::default()
+    let stt = TranscriptionOptions::default()
         .create("gemini:///gemini-3.8-flash")
         .await?;
-    let modelcogs::Submission::Complete(transcript) =
-        stt.submit(&SttRequest::new(mime, audio)).await?
+    let modelcogs::Submission::Complete(transcript) = stt
+        .submit(&TranscriptionRequest::new(
+            modelcogs::audio::generation::AudioData::Bytes {
+                mime_type: mime,
+                data: audio,
+            },
+        ))
+        .await?
     else {
         return Err(ModelError::new(
             modelcogs::ErrorKind::InvalidResponse,
             "expected direct Gemini transcription",
         ));
     };
-    let tts = TtsOptions::default()
+    let tts = SpeechOptions::default()
         .create("gemini:///gemini-3.8-flash-tts")
         .await?;
     let modelcogs::Submission::Complete(speech) = tts
         .submit(
-            &TtsRequest::new(transcript.text.into())
+            &SpeechRequest::new(transcript.text)
                 .with_voice(Voice::id("gemini", "Kore"))
-                .with_language("en-IN".into())
-                .with_instructions("Speak warmly".into()),
+                .with_native_language("en-IN")
+                .with_instructions("Speak warmly"),
         )
         .await?
     else {
@@ -63,8 +69,9 @@ pub async fn generate_media(mime: String, audio: Vec<u8>) -> Result<(), ModelErr
         .create("gemini:///gemini-3.1-flash-image")
         .await?;
     let image = images
-        .generate_image(
-            &ImageRequest::new("A blue bird in a quiet garden".into()).with_size("1K".into()),
+        .generate_and_wait(
+            &ImageRequest::new("A blue bird in a quiet garden")
+                .with_canvas(modelcogs::images::Canvas::NativeSize { label: "1K".into() }),
         )
         .await?;
     println!(

@@ -6,6 +6,7 @@ use crate::images::ImageData;
 use crate::video::VideoData;
 use base64::{Engine, engine::general_purpose::STANDARD, read::DecoderReader};
 use serde_json::Value;
+use std::borrow::Cow;
 
 fn invalid(message: &str) -> ModelError {
     ModelError::new(ErrorKind::Validation, message)
@@ -33,6 +34,9 @@ pub(crate) fn validate_image(value: &ImageData) -> Result<(), ModelError> {
     match value {
         ImageData::Url { url: value } => url(value).map(drop),
         ImageData::Base64 { mime_type, data } => validate_inline(mime_type, data, "image/"),
+        ImageData::Bytes { mime_type, data } => {
+            inline_bytes(mime_type, Cow::Borrowed(data), "image/").map(drop)
+        }
     }
 }
 
@@ -40,6 +44,7 @@ pub(crate) fn image(value: &ImageData) -> Result<String, ModelError> {
     match value {
         ImageData::Url { url: value } => Ok(url(value)?.to_string()),
         ImageData::Base64 { mime_type, data } => inline(mime_type, data, "image/", false),
+        ImageData::Bytes { mime_type, data } => bytes_uri(mime_type, data, "image/", false),
     }
 }
 
@@ -47,6 +52,9 @@ pub(crate) fn video(value: &VideoData, validation_only: bool) -> Result<String, 
     match value {
         VideoData::Url { url: value } => location(value, validation_only),
         VideoData::Base64 { mime_type, data } => inline(mime_type, data, "video/", validation_only),
+        VideoData::Bytes { mime_type, data } => {
+            bytes_uri(mime_type, data, "video/", validation_only)
+        }
     }
 }
 
@@ -228,4 +236,74 @@ pub(crate) fn file<'a>(
     validate_base64(mime, data, prefix)
         .map_err(|cause| invalid_result("invalid encoded media result").with_source(cause))?;
     Ok(File::Inline { mime, data })
+}
+
+/// Exposes inline encoded bytes after checking their category and nonempty content.
+pub(crate) fn inline_bytes<'a>(
+    mime: &'a str,
+    value: Cow<'a, [u8]>,
+    prefix: &str,
+) -> Result<(&'a str, Cow<'a, [u8]>), ModelError> {
+    validate_mime(mime, prefix)?;
+    if value.is_empty() {
+        return Err(invalid("media must not be empty"));
+    }
+    Ok((mime, value))
+}
+
+/// Decodes standard base64 on demand and retains the reason for any invalid encoding.
+pub(crate) fn decode_inline<'a>(
+    mime: &'a str,
+    encoded: &str,
+    prefix: &str,
+) -> Result<(&'a str, Cow<'a, [u8]>), ModelError> {
+    validate_mime(mime, prefix)?;
+    let bytes = STANDARD.decode(encoded).map_err(|cause| {
+        invalid("invalid media base64").with_source(ModelError::from_native_error(
+            ErrorKind::Deserialize,
+            &cause,
+        ))
+    })?;
+    inline_bytes(mime, Cow::Owned(bytes), prefix)
+}
+
+pub(crate) fn bytes_uri(
+    mime: &str,
+    data: &[u8],
+    prefix: &str,
+    validation_only: bool,
+) -> Result<String, ModelError> {
+    inline_bytes(mime, Cow::Borrowed(data), prefix)?;
+    Ok(if validation_only {
+        String::new()
+    } else {
+        format!("data:{mime};base64,{}", STANDARD.encode(data))
+    })
+}
+
+pub(crate) fn hosted_inline_error() -> ModelError {
+    ModelError::new(
+        ErrorKind::UnsupportedCapability,
+        "hosted media requires an explicit download",
+    )
+}
+
+/// Retains correlation and provider evidence when a completed result violates the contract.
+pub(crate) fn output_error(
+    mut error: ModelError,
+    result: &impl crate::GenerationMetadata,
+    raw: Option<&Value>,
+    operation: &'static str,
+) -> ModelError {
+    error = error.classified(ErrorKind::InvalidResponse);
+    if let Some(provider) = result.provider() {
+        error = error.with_context(provider.clone(), operation);
+    }
+    if let Some(id) = result.provider_request_id() {
+        error = error.with_request_id(id, &[]);
+    }
+    if let Some(raw) = raw {
+        error = error.with_response(raw);
+    }
+    error
 }

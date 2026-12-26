@@ -5,11 +5,11 @@ use crate::{
 };
 
 /// Creates the actual factory adapter with a synthetic key and isolated loopback endpoint.
-fn client(base: &str) -> SttClient {
+fn client(base: &str) -> TranscriptionClient {
     let mut url = crate::catalog::fixture_url("gemini:///models/gemini-3.8-flash").unwrap();
     url.api_key = Some("gemini-audio-test-key".into());
     url.base_url = Some(base.into());
-    crate::providers::create_stt_client(&url, SttOptions::default()).unwrap()
+    crate::providers::create_stt_client(&url, TranscriptionOptions::default()).unwrap()
 }
 
 /// Factory routing sends inline browser audio and returns only completed transcript parts.
@@ -20,9 +20,11 @@ async fn transcribes_inline_audio_without_thoughts_or_translation() {
     ]}}], "usageMetadata":{"promptTokenCount":7}});
     let (base, requests) = serve(200, raw.clone());
     let response = client(&base)
-        .finish_transcription(&SttRequest::new(
-            "audio/webm;codecs=opus".into(),
-            vec![0, 255, 1],
+        .finish_transcription(&TranscriptionRequest::new(
+            crate::audio::generation::AudioData::Bytes {
+                mime_type: "audio/webm;codecs=opus".into(),
+                data: vec![0, 255, 1],
+            },
         ))
         .await
         .unwrap();
@@ -85,11 +87,28 @@ async fn rejects_invalid_requests_before_transport() {
     let (base, requests) = serve(200, json!({}));
     let client = client(&base);
     for request in [
-        SttRequest::new("audio/wav".into(), vec![]),
-        SttRequest::new("text/plain".into(), vec![1]),
-        SttRequest::new("audio/wav".into(), vec![1]).with_provider_config(json!({"language":"en"})),
-        SttRequest::new("audio/wav".into(), vec![1]).with_provider_config(json!([])),
-        SttRequest::new("audio/wav".into(), vec![0; 14_000_001]),
+        TranscriptionRequest::new(crate::audio::generation::AudioData::Bytes {
+            mime_type: "audio/wav".into(),
+            data: vec![],
+        }),
+        TranscriptionRequest::new(crate::audio::generation::AudioData::Bytes {
+            mime_type: "text/plain".into(),
+            data: vec![1],
+        }),
+        TranscriptionRequest::new(crate::audio::generation::AudioData::Bytes {
+            mime_type: "audio/wav".into(),
+            data: vec![1],
+        })
+        .with_provider_config(json!({"language":"en"})),
+        TranscriptionRequest::new(crate::audio::generation::AudioData::Bytes {
+            mime_type: "audio/wav".into(),
+            data: vec![1],
+        })
+        .with_provider_config(json!([])),
+        TranscriptionRequest::new(crate::audio::generation::AudioData::Bytes {
+            mime_type: "audio/wav".into(),
+            data: vec![0; 14_000_001],
+        }),
     ] {
         let error = client.finish_transcription(&request).await.unwrap_err();
         assert_eq!(error.kind(), ErrorKind::Validation);
@@ -115,7 +134,12 @@ async fn rejects_malformed_or_partial_transcripts_with_evidence() {
     ] {
         let (base, requests) = serve(200, raw.clone());
         let error = client(&base)
-            .finish_transcription(&SttRequest::new("audio/wav".into(), vec![1]))
+            .finish_transcription(&TranscriptionRequest::new(
+                crate::audio::generation::AudioData::Bytes {
+                    mime_type: "audio/wav".into(),
+                    data: vec![1],
+                },
+            ))
             .await
             .unwrap_err();
         assert_eq!(error.provider(), Some(&Provider::Gemini));
@@ -137,7 +161,12 @@ async fn normalizes_provider_and_decode_failures() {
             json!({"error":{"code":429, "status":"RESOURCE_EXHAUSTED", "message":"quota gemini-audio-test-key"}}),
         );
         let error = client(&base)
-            .finish_transcription(&SttRequest::new("audio/wav".into(), vec![1]))
+            .finish_transcription(&TranscriptionRequest::new(
+                crate::audio::generation::AudioData::Bytes {
+                    mime_type: "audio/wav".into(),
+                    data: vec![1],
+                },
+            ))
             .await
             .unwrap_err();
         assert_eq!(
@@ -158,7 +187,12 @@ async fn normalizes_provider_and_decode_failures() {
     }
     let (base, _requests) = serve_content(200, "application/json", "{invalid json".into());
     let error = client(&base)
-        .finish_transcription(&SttRequest::new("audio/wav".into(), vec![1]))
+        .finish_transcription(&TranscriptionRequest::new(
+            crate::audio::generation::AudioData::Bytes {
+                mime_type: "audio/wav".into(),
+                data: vec![1],
+            },
+        ))
         .await
         .unwrap_err();
     assert_eq!(error.kind(), ErrorKind::Deserialize);

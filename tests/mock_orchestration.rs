@@ -98,7 +98,7 @@ async fn pending_image_plans_and_real_translator_rules_share_the_validation_boun
             Ok(())
         })
         .image(IMAGE)
-        .generate_image(
+        .generate_and_wait(
             Reply::ok(ImageResponse::new(vec![fixture_image()]))
                 .matching("uses the original prompt", |request: &ImageRequest| {
                     request.prompt() == "character"
@@ -112,13 +112,13 @@ async fn pending_image_plans_and_real_translator_rules_share_the_validation_boun
         .with_image_translator(IMAGE, mapping)
         .unwrap();
     let client = registry
-        .image(
+        .image_with(
             IMAGE,
             ImageOptions::default().with_provider_config(json!({"quality":"high"})),
         )
         .await
         .unwrap();
-    let request = ImageRequest::new("character".into());
+    let request = ImageRequest::new("character");
     client.validate_plan(&request, 2).unwrap();
     assert!(
         client
@@ -135,7 +135,12 @@ async fn pending_image_plans_and_real_translator_rules_share_the_validation_boun
             .contains("too many")
     );
     assert_eq!(
-        client.generate_image(&request).await.unwrap().images.len(),
+        client
+            .generate_and_wait(&request)
+            .await
+            .unwrap()
+            .images
+            .len(),
         1
     );
     mock.verify().unwrap();
@@ -162,41 +167,40 @@ async fn audio_receipts_restore_count_and_transcripts_and_reject_incomplete_musi
         .unwrap();
     let registry = mock.registry().unwrap();
     let music = registry
-        .music(MUSIC, MusicOptions::default())
+        .music_with(MUSIC, MusicOptions::default())
         .await
         .unwrap();
-    let request =
-        MusicRequest::new("score".into()).with_settings(MusicSettings::default().with_count(2));
+    let request = MusicRequest::new("score").with_settings(MusicSettings::default().with_count(2));
     let Submission::Queued(receipt) = music.submit(&request).await.unwrap() else {
         panic!("expected music receipt")
     };
     assert!(matches!(
-        receipt.operation,
+        receipt.operation(),
         JobOperation::Music { count: Some(2) }
     ));
     let saved = serde_json::to_string(&receipt).unwrap();
     drop(registry);
     let registry = mock.registry().unwrap();
     let music = registry
-        .music(MUSIC, MusicOptions::default())
+        .music_with(MUSIC, MusicOptions::default())
         .await
         .unwrap();
     let restored: JobReceipt = serde_json::from_str(&saved).unwrap();
     let error = music.poll(&restored).await.unwrap_err();
     assert!(error.to_string().contains("output count"));
     let design = registry
-        .voice_design(DESIGN, VoiceDesignOptions::default())
+        .voice_design_with(DESIGN, VoiceDesignOptions::default())
         .await
         .unwrap();
     let Submission::Queued(design) = design
-        .submit(&VoiceDesignRequest::new("narrator".into(), "नमस्ते".into()))
+        .submit(&VoiceDesignRequest::new("narrator", "नमस्ते"))
         .await
         .unwrap()
     else {
         panic!("expected design receipt")
     };
     let clone = registry
-        .voice_clone(CLONE, VoiceCloneOptions::default())
+        .voice_clone_with(CLONE, VoiceCloneOptions::default())
         .await
         .unwrap();
     let sample = VoiceSample::new(fixture_audio()).with_transcript("नमस्ते");
@@ -210,10 +214,10 @@ async fn audio_receipts_restore_count_and_transcripts_and_reject_incomplete_musi
     let design: JobReceipt = serde_json::from_slice(&serde_json::to_vec(&design).unwrap()).unwrap();
     let clone: JobReceipt = serde_json::from_slice(&serde_json::to_vec(&clone).unwrap()).unwrap();
     assert!(
-        matches!(design.operation, JobOperation::VoiceDesign { transcript: Some(ref text) } if text == "नमस्ते")
+        matches!(design.operation(), JobOperation::VoiceDesign { transcript: Some(text) } if text == "नमस्ते")
     );
     assert!(
-        matches!(clone.operation, JobOperation::VoiceClone { transcript: Some(ref text), .. } if text == "नमस्ते")
+        matches!(clone.operation(), JobOperation::VoiceClone { transcript: Some(text), .. } if text == "नमस्ते")
     );
     mock.verify().unwrap();
 }
@@ -255,21 +259,21 @@ async fn in_flight_timeout_retry_nested_fanout_and_cancellation() {
         .unwrap();
     let registry = mock.registry().unwrap();
     let slow = registry
-        .video(VIDEO, VideoOptions::default())
+        .video_with(VIDEO, VideoOptions::default())
         .await
         .unwrap();
     let cancelled = registry
-        .video(VIDEO, VideoOptions::default())
+        .video_with(VIDEO, VideoOptions::default())
         .await
         .unwrap();
     let speech = registry
-        .speech(SPEECH, SpeechOptions::default())
+        .speech_with(SPEECH, SpeechOptions::default())
         .await
         .unwrap();
     let start = tokio::time::Instant::now();
-    let slow_request = VideoRequest::new("slow".into(), VideoInput::TextToVideo);
-    let second_request = VideoRequest::new("second".into(), VideoInput::TextToVideo);
-    let speech_request = SpeechRequest::new("नमस्ते".into());
+    let slow_request = VideoRequest::new("slow", VideoInput::TextToVideo);
+    let second_request = VideoRequest::new("second", VideoInput::TextToVideo);
+    let speech_request = SpeechRequest::new("नमस्ते");
     let (slow_result, retry_result) = tokio::join!(
         async {
             let (job, sound) = tokio::join!(slow.submit(&slow_request), async {
@@ -279,12 +283,17 @@ async fn in_flight_timeout_retry_nested_fanout_and_cancellation() {
                 result
             },);
             assert!(matches!(sound, Submission::Complete(_)));
-            let job = job.unwrap();
+            let job = job.unwrap().into_receipt().unwrap();
             assert_eq!(start.elapsed(), Duration::from_secs(9));
             slow.poll(&job).await
         },
         async {
-            let receipt = cancelled.submit(&second_request).await.unwrap();
+            let receipt = cancelled
+                .submit(&second_request)
+                .await
+                .unwrap()
+                .into_receipt()
+                .unwrap();
             assert!(
                 tokio::time::timeout(Duration::from_secs(2), cancelled.poll(&receipt))
                     .await
@@ -310,10 +319,10 @@ async fn unexpected_cancellation_and_duplicate_submission_while_in_flight_are_re
         .unwrap();
     let registry = mock.registry().unwrap();
     let client = registry
-        .video(VIDEO, VideoOptions::default())
+        .video_with(VIDEO, VideoOptions::default())
         .await
         .unwrap();
-    let request = VideoRequest::default();
+    let request = VideoRequest::new("", VideoInput::TextToVideo);
     let (timeout, duplicate) = tokio::join!(
         tokio::time::timeout(Duration::from_secs(2), client.submit(&request)),
         async {
@@ -357,17 +366,26 @@ async fn upload_is_registry_bound_and_reusable_for_following_speech_to_video() {
         .await
         .unwrap();
     let request = VideoRequest::new(
-        "narrate".into(),
+        "narrate",
         VideoInput::SpeechToVideo {
             image: None,
             audio: AudioData::Url { url },
         },
     );
     let client = registry
-        .video(VIDEO, VideoOptions::default())
+        .video_with(VIDEO, VideoOptions::default())
         .await
         .unwrap();
-    assert_eq!(client.submit(&request).await.unwrap().id, "shot");
+    assert_eq!(
+        client
+            .submit(&request)
+            .await
+            .unwrap()
+            .into_receipt()
+            .unwrap()
+            .id(),
+        "shot"
+    );
     mock.verify().unwrap();
 }
 
@@ -382,8 +400,8 @@ async fn director_to_tools_to_media_to_recovered_video_billing_and_final_movie()
             text: None,
             calls: vec![ToolCall::new("tool-01".into(), "portrait".into(), json!({"prompt":"hero"}))],
         }))
-        .image(IMAGE).generate_image(Reply::ok(ImageResponse::new(vec![fixture_image()])).matching("tool prompt", |r: &ImageRequest| r.prompt() == "hero"))
-        .llm(FALLBACK).execute(Reply::ok(LlmResponse::new(Provider::OpenAi, LlmOutput::Output(json!({"line":"नमस्ते"})))).matching("tool result follows matching call", |messages: &[Message]| {
+        .image(IMAGE).generate_and_wait(Reply::ok(ImageResponse::new(vec![fixture_image()])).matching("tool prompt", |r: &ImageRequest| r.prompt() == "hero"))
+        .llm(FALLBACK).execute(Reply::ok(LlmResponse::new(Provider::OpenAi, LlmOutput::Json(json!({"line":"नमस्ते"})))).matching("tool result follows matching call", |messages: &[Message]| {
             matches!(messages.last(), Some(message) if matches!(&message.role, Role::Tool { call_id } if call_id == "tool-01") && message.content == "portrait ready")
                 && matches!(messages.get(1).map(|message| &message.role), Some(Role::AssistantToolCalls { calls }) if calls[0].id == "tool-01")
         }))
@@ -407,11 +425,11 @@ async fn director_to_tools_to_media_to_recovered_video_billing_and_final_movie()
 
     let registry = script.registry().unwrap();
     let options = LlmOptions::default().with_max_output_tokens(300).with_tools(vec![
-        ToolDefinition::new("portrait".into(), "Create a portrait".into(), json!({"type":"object","properties":{"prompt":{"type":"string"}},"required":["prompt"]})),
+        ToolDefinition::new("portrait", "Create a portrait", json!({"type":"object","properties":{"prompt":{"type":"string"}},"required":["prompt"]})),
     ]);
-    let director = match registry.llm(PRIMARY, options.clone()).await {
+    let director = match registry.llm_with(PRIMARY, options.clone()).await {
         Ok(client) => client,
-        Err(_) => registry.llm(FALLBACK, options).await.unwrap(),
+        Err(_) => registry.llm_with(FALLBACK, options).await.unwrap(),
     };
     let mut messages = vec![Message::user("Design a shot")];
     let LlmOutput::ToolCalls { calls, .. } = director.execute(&messages).await.unwrap().output
@@ -420,12 +438,12 @@ async fn director_to_tools_to_media_to_recovered_video_billing_and_final_movie()
     };
     assert_eq!(calls[0].name, "portrait");
     let image = registry
-        .image(IMAGE, ImageOptions::default())
+        .image_with(IMAGE, ImageOptions::default())
         .await
         .unwrap();
     let prompt = calls[0].args["prompt"].as_str().unwrap();
     let portrait = image
-        .generate_image(&ImageRequest::new(prompt.into()))
+        .generate_and_wait(&ImageRequest::new(prompt))
         .await
         .unwrap()
         .images
@@ -436,15 +454,15 @@ async fn director_to_tools_to_media_to_recovered_video_billing_and_final_movie()
         String::new(),
     ));
     messages.push(Message::tool_output(tool_id, "portrait ready"));
-    let LlmOutput::Output(plan) = director.execute(&messages).await.unwrap().output else {
+    let LlmOutput::Json(plan) = director.execute(&messages).await.unwrap().output else {
         panic!("expected a plan")
     };
     let speech = registry
-        .speech(SPEECH, SpeechOptions::default())
+        .speech_with(SPEECH, SpeechOptions::default())
         .await
         .unwrap();
     let Submission::Complete(narration) = speech
-        .submit(&SpeechRequest::new(plan["line"].as_str().unwrap().into()))
+        .submit(&SpeechRequest::new(plan["line"].as_str().unwrap()))
         .await
         .unwrap()
     else {
@@ -455,25 +473,27 @@ async fn director_to_tools_to_media_to_recovered_video_billing_and_final_movie()
         .await
         .unwrap();
     let video = registry
-        .video(VIDEO, VideoOptions::default())
+        .video_with(VIDEO, VideoOptions::default())
         .await
         .unwrap();
     let job = video
         .submit(&VideoRequest::new(
-            "performance".into(),
+            "performance",
             VideoInput::SpeechToVideo {
                 image: Some(portrait.clone()),
                 audio: AudioData::Url { url: audio_url },
             },
         ))
         .await
+        .unwrap()
+        .into_receipt()
         .unwrap();
     let saved = serde_json::to_vec(&job).unwrap();
     drop(video);
     drop(registry);
     let registry = script.registry().unwrap();
     let video = registry
-        .video(VIDEO, VideoOptions::default())
+        .video_with(VIDEO, VideoOptions::default())
         .await
         .unwrap();
     let job: JobReceipt = serde_json::from_slice(&saved).unwrap();
@@ -483,7 +503,7 @@ async fn director_to_tools_to_media_to_recovered_video_billing_and_final_movie()
             .verify_webhook("shot-ready", &http::HeaderMap::new(), b"ready")
             .await
             .unwrap();
-        assert_eq!(id, job.id);
+        assert_eq!(id, job.id());
         if completed.is_none() {
             match video.poll(&job).await {
                 Err(error) => assert_eq!(error.kind(), ErrorKind::Transport),
@@ -547,7 +567,7 @@ async fn wavespeed_clone_receipt_keeps_the_caller_selected_identity() {
         .unwrap();
     let registry = mock.registry().unwrap();
     let clone = registry
-        .voice_clone(
+        .voice_clone_with(
             model,
             VoiceCloneOptions::default()
                 .with_provider_config(json!({"custom_voice_id":"voice1234"})),
@@ -567,7 +587,7 @@ async fn wavespeed_clone_receipt_keeps_the_caller_selected_identity() {
     let resumed: JobReceipt =
         serde_json::from_slice(&serde_json::to_vec(&receipt).unwrap()).unwrap();
     assert!(
-        matches!(&resumed.operation, JobOperation::VoiceClone { voice_id: Some(id), .. } if id == "voice1234")
+        matches!(resumed.operation(), JobOperation::VoiceClone { voice_id: Some(id), .. } if id == "voice1234")
     );
     assert!(matches!(
         clone.poll(&resumed).await.unwrap(),
@@ -580,8 +600,18 @@ async fn wavespeed_clone_receipt_keeps_the_caller_selected_identity() {
 async fn explicit_open_expectations_are_strict_for_the_capability() {
     let mock = ModelMock::builder().llm(PRIMARY).open(()).build().unwrap();
     let registry = mock.registry().unwrap();
-    assert!(registry.llm(FALLBACK, LlmOptions::default()).await.is_err());
-    assert!(registry.llm(PRIMARY, LlmOptions::default()).await.is_ok());
+    assert!(
+        registry
+            .llm_with(FALLBACK, LlmOptions::default())
+            .await
+            .is_err()
+    );
+    assert!(
+        registry
+            .llm_with(PRIMARY, LlmOptions::default())
+            .await
+            .is_ok()
+    );
     assert!(
         mock.verify()
             .unwrap_err()
@@ -624,15 +654,12 @@ async fn explicit_native_video_remains_usable_with_application_translator() {
         })
         .unwrap();
     let client = registry
-        .video(VIDEO, VideoOptions::default())
+        .video_with(VIDEO, VideoOptions::default())
         .await
         .unwrap();
     assert!(
         client
-            .validate(&VideoRequest::new(
-                "portrait".into(),
-                VideoInput::TextToVideo
-            ))
+            .validate(&VideoRequest::new("portrait", VideoInput::TextToVideo))
             .is_err()
     );
     let request = VideoRequest::new(
@@ -642,6 +669,15 @@ async fn explicit_native_video_remains_usable_with_application_translator() {
         },
     );
     client.validate(&request).unwrap();
-    assert_eq!(client.submit(&request).await.unwrap().id, "native");
+    assert_eq!(
+        client
+            .submit(&request)
+            .await
+            .unwrap()
+            .into_receipt()
+            .unwrap()
+            .id(),
+        "native"
+    );
     mock.verify().unwrap();
 }

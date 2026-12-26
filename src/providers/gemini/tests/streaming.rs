@@ -64,7 +64,7 @@ async fn sdk_stream_preserves_visible_parts_and_final_usage() {
     );
     let client = client(base, LlmOptions::default().with_max_output_tokens(20));
     let mut stream = client
-        .execute_stream(&[Message::user("hello")])
+        .stream(&[Message::user("hello")], &::http::HeaderMap::new())
         .await
         .unwrap();
     let early = tokio::time::timeout(Duration::from_millis(300), stream.next())
@@ -81,7 +81,7 @@ async fn sdk_stream_preserves_visible_parts_and_final_usage() {
     };
     let expected = visible_response();
     crate::providers::tests::http::assert_response_eq(&response, &expected);
-    assert!(matches!(response.output, LlmOutput::Output(value) if value == "Hello🙂"));
+    assert!(matches!(response.output, LlmOutput::Text(value) if value == "Hello🙂"));
     let usage = response.usage.unwrap();
     assert_eq!(usage.input, Some(8));
     assert_eq!(usage.output, Some(3));
@@ -107,7 +107,7 @@ async fn sdk_stream_preserves_tool_calls_and_signatures() {
         crate::providers::tests::http::serve_content(200, "text/event-stream", body);
     let client = client(base, LlmOptions::default());
     let mut stream = client
-        .execute_stream(&[Message::user("hello")])
+        .stream(&[Message::user("hello")], &::http::HeaderMap::new())
         .await
         .unwrap();
     for index in 0..2 {
@@ -157,7 +157,7 @@ async fn sdk_stream_rejects_missing_stop_and_output_limit() {
             LlmOptions::default().with_output_schema(json!({"type":"object"})),
         );
         let mut stream = client
-            .execute_stream(&[Message::user("hello")])
+            .stream(&[Message::user("hello")], &::http::HeaderMap::new())
             .await
             .unwrap();
         let error = if reason.is_null() {
@@ -186,7 +186,7 @@ async fn sdk_stream_classifies_transfer_failure() {
         crate::providers::tests::http::serve_stream(vec![(body, Duration::ZERO)], 100);
     let client = client(base, LlmOptions::default());
     let mut stream = client
-        .execute_stream(&[Message::user("hello")])
+        .stream(&[Message::user("hello")], &::http::HeaderMap::new())
         .await
         .unwrap();
     stream.next().await.unwrap().unwrap();
@@ -207,7 +207,7 @@ fn complete_mapping_uses_visible_text_parts() {
     ))
     .unwrap();
     let response = map_response(native, false).unwrap();
-    assert!(matches!(response.output, LlmOutput::Output(value) if value == "Hello🙂"));
+    assert!(matches!(response.output, LlmOutput::Text(value) if value == "Hello🙂"));
 }
 
 /// Synthetic final-output progress stays private, while completed JSON uses the existing transform.
@@ -222,13 +222,13 @@ async fn sdk_stream_hides_private_final_tool() {
     let options = LlmOptions::default().with_output_schema(json!({"type":"object"}));
     let client = client(base, options);
     let mut stream = client
-        .execute_stream(&[Message::user("hello")])
+        .stream(&[Message::user("hello")], &::http::HeaderMap::new())
         .await
         .unwrap();
     let LlmEvent::Completed { response } = stream.next().await.unwrap().unwrap() else {
         panic!("private tool escaped")
     };
-    assert!(matches!(response.output, LlmOutput::Output(value) if value == json!({"answer":1})));
+    assert!(matches!(response.output, LlmOutput::Json(value) if value == json!({"answer":1})));
     assert!(stream.next().await.is_none());
 }
 
@@ -242,7 +242,7 @@ async fn sdk_stream_rejects_malformed_frame() {
     );
     let client = client(base, LlmOptions::default());
     let mut stream = client
-        .execute_stream(&[Message::user("hello")])
+        .stream(&[Message::user("hello")], &::http::HeaderMap::new())
         .await
         .unwrap();
     assert_eq!(
@@ -259,7 +259,7 @@ async fn rejects_reserved_stream_controls_before_io() {
         let options = LlmOptions::default().with_provider_config(json!({key:false}));
         let client = client("http://127.0.0.1:1".into(), options);
         let error = client
-            .execute_stream(&[Message::user("hello")])
+            .stream(&[Message::user("hello")], &::http::HeaderMap::new())
             .await
             .err()
             .unwrap();
@@ -267,29 +267,29 @@ async fn rejects_reserved_stream_controls_before_io() {
     }
 }
 
-/// The SDK uses identical semantic generation payloads for execute and execute_stream.
+/// The SDK uses identical semantic generation payloads for execute and stream.
 #[tokio::test]
 async fn sdk_stream_request_matches_complete_request() {
     let options = LlmOptions::default()
         .with_preamble("persona")
         .with_max_output_tokens(20)
         .with_tools(vec![ToolDefinition::new(
-            "lookup".into(),
-            "Lookup".into(),
+            "lookup",
+            "Lookup",
             json!({"type":"object"}),
         )]);
     let native = chunk(json!([{"text":"done"}]), json!("STOP"));
     let (base, complete_requests) = crate::providers::tests::http::serve(200, native.clone());
     let complete_client = client(base, options.clone());
     complete_client
-        .execute(&[Message::user("hello")])
+        .execute(&[Message::user("hello")], &::http::HeaderMap::new())
         .await
         .unwrap();
     let (base, stream_requests) =
         crate::providers::tests::http::serve_content(200, "text/event-stream", frame(native));
     let stream_client = client(base, options);
     let mut stream = stream_client
-        .execute_stream(&[Message::user("hello")])
+        .stream(&[Message::user("hello")], &::http::HeaderMap::new())
         .await
         .unwrap();
     while let Some(event) = stream.next().await {
@@ -331,8 +331,8 @@ async fn sdk_round_trips_native_tool_call_ids() {
     ]);
     let options = LlmOptions::default()
         .with_tools(vec![ToolDefinition::new(
-            "lookup".into(),
-            "Lookup".into(),
+            "lookup",
+            "Lookup",
             json!({"type":"object"}),
         )])
         .with_tool_choice(ToolChoice::Required);
@@ -346,7 +346,7 @@ async fn sdk_round_trips_native_tool_call_ids() {
     };
     assert_eq!(calls[2].id, "lookup_2");
     assert_ne!(calls[0].id, "lookup_0");
-    let mut stream = client.execute_stream(&user).await.unwrap();
+    let mut stream = client.stream(&user).await.unwrap();
     for (idx, call) in calls.iter().enumerate() {
         assert!(matches!(
             stream.next().await.unwrap().unwrap(),
@@ -382,10 +382,10 @@ async fn sdk_round_trips_native_tool_call_ids() {
     for annotated in [false, true] {
         let mut stream = if annotated {
             tagged().execute(&history).await.unwrap();
-            tagged().execute_stream(&history).await.unwrap()
+            tagged().stream(&history).await.unwrap()
         } else {
             client.execute(&history).await.unwrap();
-            client.execute_stream(&history).await.unwrap()
+            client.stream(&history).await.unwrap()
         };
         while let Some(event) = stream.next().await {
             event.unwrap();
@@ -484,7 +484,7 @@ async fn sdk_stream_rejects_mixed_final_tool() {
         LlmOptions::default().with_output_schema(json!({"type":"object"})),
     );
     let mut stream = client
-        .execute_stream(&[Message::user("hello")])
+        .stream(&[Message::user("hello")], &::http::HeaderMap::new())
         .await
         .unwrap();
     assert!(matches!(
@@ -531,8 +531,8 @@ async fn header_dispatch_matches_sdk() {
     let annotated = tagged().execute(&messages).await.unwrap();
     crate::providers::tests::http::assert_response_eq(&ordinary, &annotated);
     for mut stream in [
-        client.execute_stream(&messages).await.unwrap(),
-        tagged().execute_stream(&messages).await.unwrap(),
+        client.stream(&messages).await.unwrap(),
+        tagged().stream(&messages).await.unwrap(),
     ] {
         assert!(matches!(stream.next().await,Some(Ok(LlmEvent::TextDelta{text})) if text=="hello"));
         assert!(matches!(

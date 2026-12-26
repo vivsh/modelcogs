@@ -18,8 +18,8 @@ const DESIGN_V3: &str = "elevenlabs:///eleven_ttv_v3";
 
 fn design_request() -> VoiceDesignRequest {
     VoiceDesignRequest::new(
-        "A warm narrator with a measured pace.".into(),
-        "The last train had already left the station when Mira noticed the light still burning in the upstairs window.".into(),
+        "A warm narrator with a measured pace.",
+        "The last train had already left the station when Mira noticed the light still burning in the upstairs window.",
     )
 }
 
@@ -173,7 +173,7 @@ async fn noise_reduction_on_the_wire() {
             let mut native = json!({(extra):value});
             let mut request = VoiceCloneRequest::new(vec![sample()]);
             if !fal {
-                request = request.with_name("Mira".into());
+                request = request.with_name("Mira");
             }
             if let Some(enabled) = choice {
                 request = request
@@ -187,7 +187,7 @@ async fn noise_reduction_on_the_wire() {
             .unwrap();
             assert_eq!(request.settings().noise_reduction(), choice);
             client.validate(&request).unwrap();
-            client
+            let _ = client
                 .with_provider_header("X-Test", "noise")
                 .unwrap()
                 .submit(&request)
@@ -221,22 +221,22 @@ async fn invalid_design_does_not_submit() {
     for (route, request, kind) in [
         (
             DESIGN_V3,
-            design_request().with_language("en".into()),
+            design_request().with_language("en"),
             ErrorKind::UnsupportedCapability,
         ),
         (
             DESIGN_V2,
-            VoiceDesignRequest::new("short".into(), "short".into()),
+            VoiceDesignRequest::new("short", "short"),
             ErrorKind::Validation,
         ),
         (
             qwen,
-            design_request().with_language("hi".into()),
+            design_request().with_language("hi"),
             ErrorKind::Validation,
         ),
         (
             qwen,
-            design_request().with_webhook_url("invalid".into()),
+            design_request().with_webhook_url("invalid"),
             ErrorKind::Validation,
         ),
     ] {
@@ -329,7 +329,7 @@ async fn invalid_clones_do_not_submit() {
                 request.with_settings(VoiceCloneSettings::default().with_noise_reduction(enabled));
         }
         if route == IVC {
-            request = request.with_name("Mira".into());
+            request = request.with_name("Mira");
         }
         assert_eq!(client.validate(&request).unwrap_err().kind(), kind);
         assert_eq!(client.submit(&request).await.unwrap_err().kind(), kind);

@@ -1,7 +1,7 @@
 use serde_json::Value;
 
 /// Tool metadata exposed to an LLM.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 #[non_exhaustive]
 pub struct ToolDefinition {
     /// Registered tool name as seen by the model.
@@ -14,11 +14,13 @@ pub struct ToolDefinition {
 
 impl ToolDefinition {
     /// Constructs required values; optional controls start unset.
-    pub fn new(name: String, description: String, parameters: Value) -> Self {
+    pub fn new(name: impl Into<String>, description: impl Into<String>, parameters: Value) -> Self {
         Self {
-            name,
-            description,
+            name: name.into(),
+            description: description.into(),
             parameters,
         }
     }
 }
+
+crate::core::debug::private_debug!(ToolDefinition);

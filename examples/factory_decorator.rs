@@ -24,7 +24,7 @@ where
 }
 
 fn main() -> Result<(), ModelError> {
-    let _registry = ProviderRegistry::with_builtins()
+    let _registry = ProviderRegistry::with_builtin_transports()
         .with_llm_factory(Provider::Ollama, NamedFactory::new(BuiltinProviderFactory))?;
     Ok(())
 }

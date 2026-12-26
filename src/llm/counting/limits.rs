@@ -21,7 +21,11 @@ pub(crate) fn validate_options(provider: Provider, options: &LlmOptions) -> Resu
     if options.cache.is_some()
         && matches!(
             provider,
-            Provider::OpenAi | Provider::OpenRouter | Provider::Ollama | Provider::Gemini
+            Provider::OpenAi
+                | Provider::OpenRouter
+                | Provider::WaveSpeed
+                | Provider::Ollama
+                | Provider::Gemini
         )
     {
         return Err(ModelError::unsupported(provider, "explicit cache policy"));
@@ -84,7 +88,7 @@ pub(crate) fn check_output_limit(provider: Provider, response: &Value) -> Result
         Provider::Anthropic => {
             response.get("stop_reason").and_then(Value::as_str) == Some("max_tokens")
         }
-        Provider::OpenRouter | Provider::Ollama => {
+        Provider::OpenRouter | Provider::WaveSpeed | Provider::Ollama => {
             response
                 .pointer("/choices/0/finish_reason")
                 .and_then(Value::as_str)

@@ -19,7 +19,7 @@ pub trait ExecuteLocal<R: LocalRequest>: Sync {
 /// A vision client owns exactly one backend and boxes the future only at dispatch.
 macro_rules! vision_client {
     ($options:ident, $method:ident, $client:ident, $erased:ident,
-     $request:ident, $output:ty, $description:literal) => {
+     $request:ident, $output:ty, $description:literal $(, $score:ident)?) => {
         #[doc = concat!("Construction settings for ", $description, ". ONNX requires a local model file.")]
         #[derive(Debug, Clone, Default)]
         pub struct $options {
@@ -39,7 +39,7 @@ macro_rules! vision_client {
 
             /// Opens a built-in client. Missing or incompatible weights fail before inference.
             pub async fn create(self, url: &str) -> Result<$client, crate::ModelError> {
-                crate::registry::ProviderRegistry::with_builtins().$method(url, self).await
+                crate::registry::ProviderRegistry::with_builtin_transports().$method(url, self).await
             }
         }
 
@@ -58,6 +58,7 @@ macro_rules! vision_client {
 
             /// Executes one borrowed request. Invalid input and inference errors are returned directly.
             pub async fn execute(&self, request: $request<'_>) -> Result<$output, crate::ModelError> {
+                $(crate::vision::diagnostic::validate_score(request.$score(), $description)?;)?
                 self.inner.execute(request).await
             }
         }

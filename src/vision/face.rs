@@ -58,12 +58,13 @@ impl LocalRequest for DetectFaces<'_> {
 
 super::client::vision_client!(
     FaceDetectionOptions,
-    face_detection,
+    face_detection_with,
     FaceDetector,
     ErasedFaces,
     DetectFaces,
     Vec<DetectedFace>,
-    "face detection"
+    "face detection",
+    min_score
 );
 
 impl FaceDetector {

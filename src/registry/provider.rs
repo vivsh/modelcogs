@@ -1,8 +1,8 @@
 use super::ProviderFactory;
 use crate::audio::music::{MusicClient, MusicOptions};
 use crate::audio::sound::{SoundClient, SoundOptions};
-use crate::audio::stt::{SttClient, SttOptions};
-use crate::audio::tts::{TtsClient, TtsOptions};
+use crate::audio::speech::{SpeechClient, SpeechOptions};
+use crate::audio::transcription::{TranscriptionClient, TranscriptionOptions};
 use crate::audio::voice_clone::{VoiceCloneClient, VoiceCloneOptions};
 use crate::audio::voice_design::{VoiceDesignClient, VoiceDesignOptions};
 use crate::embeddings::{EmbeddingClient, EmbeddingOptions};
@@ -134,16 +134,16 @@ builtin_media!(
     await
 );
 builtin_media!(
-    TtsOptions,
-    TtsClient,
+    SpeechOptions,
+    SpeechClient,
     "tts",
     Provider::Fal | Provider::OpenRouter | Provider::WaveSpeed,
     create_speech_client,
     await
 );
 builtin_media!(
-    SttOptions,
-    SttClient,
+    TranscriptionOptions,
+    TranscriptionClient,
     "stt",
     Provider::Fal | Provider::WaveSpeed | Provider::OpenRouter,
     create_transcription_client,

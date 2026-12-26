@@ -22,31 +22,29 @@ pub trait ImageBackend: Send + Sync {
         Ok(())
     }
     /// Submits once. Direct backends return the completed result. Queued backends override
-    /// this method and its header variant to return a receipt without waiting for completion.
+    /// this operation to return a receipt without waiting for completion.
     fn submit(
         &self,
         request: &ImageRequest,
-    ) -> impl Future<Output = Result<Submission<ImageResponse>, ModelError>> + Send {
-        async { self.generate_image(request).await.map(Submission::Complete) }
-    }
-
-    /// Submits with one-use headers. Direct backends must support annotated generation.
-    fn submit_with_headers(
-        &self,
-        request: &ImageRequest,
-        headers: &HeaderMap,
+        headers: &::http::HeaderMap,
     ) -> impl Future<Output = Result<Submission<ImageResponse>, ModelError>> + Send {
         async {
-            self.generate_image_with_headers(request, headers)
+            self.generate_and_wait(request, headers)
                 .await
                 .map(Submission::Complete)
         }
+    }
+
+    /// Whether submit accepts caller-supplied HTTP headers.
+    fn supports_submit_headers(&self) -> bool {
+        self.supports_generate_and_wait_headers()
     }
 
     /// Checks one job. Queued backends must validate the binding before performing I/O.
     fn poll(
         &self,
         _receipt: &JobReceipt,
+        _headers: &::http::HeaderMap,
     ) -> impl Future<Output = Result<JobStatus<ImageResponse>, ModelError>> + Send {
         async {
             Err(ModelError::new(
@@ -56,27 +54,21 @@ pub trait ImageBackend: Send + Sync {
         }
     }
 
-    /// Checks one job with one-use headers. Unsupported unless the backend opts in.
-    fn poll_with_headers(
-        &self,
-        _receipt: &JobReceipt,
-        _headers: &HeaderMap,
-    ) -> impl Future<Output = Result<JobStatus<ImageResponse>, ModelError>> + Send {
-        async { Err(crate::provider_call::unsupported()) }
+    /// Whether poll accepts caller-supplied HTTP headers.
+    fn supports_poll_headers(&self) -> bool {
+        false
     }
 
     /// Generates once using the model-bound request; errors retain provider diagnostics.
-    fn generate_image(
+    fn generate_and_wait(
         &self,
         request: &ImageRequest,
+        _headers: &::http::HeaderMap,
     ) -> impl std::future::Future<Output = Result<ImageResponse, ModelError>> + Send;
-    /// Performs `generate_image` with validated headers on its selected HTTP request. Unsupported by default.
-    fn generate_image_with_headers(
-        &self,
-        _request: &ImageRequest,
-        _headers: &HeaderMap,
-    ) -> impl Future<Output = Result<ImageResponse, ModelError>> + Send {
-        async { Err(crate::provider_call::unsupported()) }
+
+    /// Whether generate_and_wait accepts caller-supplied HTTP headers.
+    fn supports_generate_and_wait_headers(&self) -> bool {
+        false
     }
 }
 
@@ -97,7 +89,7 @@ trait ErasedImageBackend: Send + Sync {
         request: &ImageRequest,
         reference_count: usize,
     ) -> Result<(), ModelError>;
-    fn generate_image<'a>(
+    fn generate_and_wait<'a>(
         &'a self,
         request: &'a ImageRequest,
         headers: Option<&'a HeaderMap>,
@@ -109,20 +101,24 @@ impl<B: ImageBackend> ErasedImageBackend for B {
         receipt: &'a JobReceipt,
         headers: Option<&'a HeaderMap>,
     ) -> ErasedFuture<'a, Result<JobStatus<ImageResponse>, ModelError>> {
-        match headers {
-            Some(headers) => Box::pin(ImageBackend::poll_with_headers(self, receipt, headers)),
-            None => Box::pin(ImageBackend::poll(self, receipt)),
-        }
+        Box::pin(async move {
+            let headers = crate::provider_call::backend_headers(headers, || {
+                ImageBackend::supports_poll_headers(self)
+            })?;
+            ImageBackend::poll(self, receipt, &headers).await
+        })
     }
     fn submit<'a>(
         &'a self,
         request: &'a ImageRequest,
         headers: Option<&'a HeaderMap>,
     ) -> ErasedFuture<'a, Result<Submission<ImageResponse>, ModelError>> {
-        match headers {
-            Some(headers) => Box::pin(ImageBackend::submit_with_headers(self, request, headers)),
-            None => Box::pin(ImageBackend::submit(self, request)),
-        }
+        Box::pin(async move {
+            let headers = crate::provider_call::backend_headers(headers, || {
+                ImageBackend::supports_submit_headers(self)
+            })?;
+            ImageBackend::submit(self, request, &headers).await
+        })
     }
     fn validate_plan(
         &self,
@@ -131,17 +127,17 @@ impl<B: ImageBackend> ErasedImageBackend for B {
     ) -> Result<(), ModelError> {
         ImageBackend::validate_plan(self, request, reference_count)
     }
-    fn generate_image<'a>(
+    fn generate_and_wait<'a>(
         &'a self,
         request: &'a ImageRequest,
         headers: Option<&'a HeaderMap>,
     ) -> ErasedFuture<'a, Result<ImageResponse, ModelError>> {
-        match headers {
-            Some(headers) => Box::pin(ImageBackend::generate_image_with_headers(
-                self, request, headers,
-            )),
-            None => Box::pin(ImageBackend::generate_image(self, request)),
-        }
+        Box::pin(async move {
+            let headers = crate::provider_call::backend_headers(headers, || {
+                ImageBackend::supports_generate_and_wait_headers(self)
+            })?;
+            ImageBackend::generate_and_wait(self, request, &headers).await
+        })
     }
 }
 /// Owned model-bound capability handle; share explicitly using `Arc`.
@@ -214,7 +210,23 @@ impl ImageClient {
             Submission::Complete(output) => {
                 Ok(Submission::Complete(output.checked(request.settings())?))
             }
-            Submission::Queued(receipt) => Ok(Submission::Queued(receipt)),
+            Submission::Queued(receipt) => {
+                let expected = JobOperation::Image {
+                    count: request.settings().count(),
+                    format: request.settings().format(),
+                };
+                receipt
+                    .check(&expected)
+                    .map_err(crate::jobs::submit_error)?;
+                if receipt.operation() != &expected {
+                    return Err(ModelError::new(
+                        ErrorKind::AcceptanceUnknown,
+                        "image acknowledgement does not preserve the requested output controls",
+                    )
+                    .with_job_receipt(receipt));
+                }
+                Ok(Submission::Queued(receipt))
+            }
         }
     }
 
@@ -236,12 +248,7 @@ impl ImageClient {
                 "expected an image job receipt",
             ));
         };
-        if count == Some(0) {
-            return Err(ModelError::new(
-                ErrorKind::Validation,
-                "image receipt count must be positive",
-            ));
-        }
+        receipt.check(&JobOperation::Image { count, format })?;
         self.inner
             .poll(receipt, headers)
             .await?
@@ -250,7 +257,7 @@ impl ImageClient {
     }
 
     /// Generates and waits for the result. Use [`Self::submit`] to persist a queued job first.
-    pub async fn generate_image(
+    pub async fn generate_and_wait(
         &self,
         request: &ImageRequest,
     ) -> Result<ImageResponse, ModelError> {
@@ -264,7 +271,7 @@ impl ImageClient {
         headers: Option<&HeaderMap>,
     ) -> Result<ImageResponse, ModelError> {
         self.validate(request)?;
-        let response = self.inner.generate_image(request, headers).await?;
+        let response = self.inner.generate_and_wait(request, headers).await?;
         response.checked(request.settings())
     }
 }
@@ -289,8 +296,11 @@ impl<'a> crate::ProviderCall<'a, ImageClient> {
             .map(|result| crate::provider_call::status(result, &self.headers))
     }
 
-    /// Consumes this handle and applies its headers only to the selected `generate_image` request.
-    pub async fn generate_image(self, request: &ImageRequest) -> Result<ImageResponse, ModelError> {
+    /// Consumes this handle and applies its headers only to the selected `generate_and_wait` request.
+    pub async fn generate_and_wait(
+        self,
+        request: &ImageRequest,
+    ) -> Result<ImageResponse, ModelError> {
         self.client
             .generate(request, Some(&self.headers))
             .await
@@ -298,35 +308,40 @@ impl<'a> crate::ProviderCall<'a, ImageClient> {
     }
 }
 impl ImageBackend for ImageClient {
-    async fn poll(&self, receipt: &JobReceipt) -> Result<JobStatus<ImageResponse>, ModelError> {
-        ImageClient::poll(self, receipt).await
+    fn supports_poll_headers(&self) -> bool {
+        true
     }
 
-    async fn poll_with_headers(
+    async fn poll(
         &self,
         receipt: &JobReceipt,
         headers: &HeaderMap,
     ) -> Result<JobStatus<ImageResponse>, ModelError> {
-        crate::ProviderCall::from_headers(self, headers)?
-            .poll(receipt)
-            .await
+        if headers.is_empty() {
+            ImageClient::poll(self, receipt).await
+        } else {
+            crate::ProviderCall::from_headers(self, headers)?
+                .poll(receipt)
+                .await
+        }
+    }
+
+    fn supports_submit_headers(&self) -> bool {
+        true
     }
 
     async fn submit(
         &self,
         request: &ImageRequest,
-    ) -> Result<Submission<ImageResponse>, ModelError> {
-        ImageClient::submit(self, request).await
-    }
-
-    async fn submit_with_headers(
-        &self,
-        request: &ImageRequest,
         headers: &HeaderMap,
     ) -> Result<Submission<ImageResponse>, ModelError> {
-        crate::ProviderCall::from_headers(self, headers)?
-            .submit(request)
-            .await
+        if headers.is_empty() {
+            ImageClient::submit(self, request).await
+        } else {
+            crate::ProviderCall::from_headers(self, headers)?
+                .submit(request)
+                .await
+        }
     }
 
     fn validate_plan(
@@ -336,17 +351,21 @@ impl ImageBackend for ImageClient {
     ) -> Result<(), ModelError> {
         ImageClient::validate_plan(self, request, reference_count)
     }
-    async fn generate_image_with_headers(
+    fn supports_generate_and_wait_headers(&self) -> bool {
+        true
+    }
+
+    async fn generate_and_wait(
         &self,
         request: &ImageRequest,
         headers: &HeaderMap,
     ) -> Result<ImageResponse, ModelError> {
-        crate::ProviderCall::from_headers(self, headers)?
-            .generate_image(request)
-            .await
-    }
-
-    async fn generate_image(&self, request: &ImageRequest) -> Result<ImageResponse, ModelError> {
-        ImageClient::generate_image(self, request).await
+        if headers.is_empty() {
+            ImageClient::generate_and_wait(self, request).await
+        } else {
+            crate::ProviderCall::from_headers(self, headers)?
+                .generate_and_wait(request)
+                .await
+        }
     }
 }

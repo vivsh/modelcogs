@@ -12,9 +12,9 @@ pub struct TokenUsage {
 
 impl TokenUsage {
     /// Returns `input + output` if both are present, `None` otherwise.
-    pub fn total(&self) -> Option<u32> {
+    pub fn total(&self) -> Option<u64> {
         match (self.input, self.output) {
-            (Some(i), Some(o)) => i.checked_add(o),
+            (Some(i), Some(o)) => Some(u64::from(i) + u64::from(o)),
             _ => None,
         }
     }

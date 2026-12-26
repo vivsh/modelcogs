@@ -6,7 +6,7 @@ use crate::core::{ModelError, ModelUrl, Provider};
 use crate::registry::Translator;
 use crate::video::VideoBackend;
 use crate::video::{
-    VideoClient, VideoData, VideoEvent, VideoJobStatus, VideoOptions, VideoRequest, VideoResponse,
+    VideoClient, VideoData, VideoEvent, VideoEventStatus, VideoOptions, VideoRequest, VideoResponse,
 };
 use crate::{JobOperation, JobReceipt, JobStatus};
 use serde_json::Value;
@@ -116,11 +116,12 @@ impl<const CUSTOM: bool> VideoBackend for FalClient<dyn Translator<VideoRequest>
         true
     }
 
-    async fn submit(&self, request: &VideoRequest) -> Result<JobReceipt, ModelError> {
-        VideoBackend::submit_with_headers(self, request, &::http::HeaderMap::new()).await
-    }
     /// Constructs one video payload and sends it with the caller’s validated headers.
-    async fn submit_with_headers(
+    fn supports_submit_headers(&self) -> bool {
+        true
+    }
+
+    async fn submit(
         &self,
         request: &VideoRequest,
         headers: &::http::HeaderMap,
@@ -135,10 +136,12 @@ impl<const CUSTOM: bool> VideoBackend for FalClient<dyn Translator<VideoRequest>
         )
         .await
     }
-    async fn poll(&self, job: &JobReceipt) -> Result<JobStatus<VideoResponse>, ModelError> {
-        VideoBackend::poll_with_headers(self, job, &::http::HeaderMap::new()).await
+
+    fn supports_poll_headers(&self) -> bool {
+        true
     }
-    async fn poll_with_headers(
+
+    async fn poll(
         &self,
         job: &JobReceipt,
         headers: &::http::HeaderMap,
@@ -227,8 +230,8 @@ fn decode_video<const CUSTOM: bool>(
 pub(super) fn completed_video<const CUSTOM: bool>(
     raw: Value,
     client: &FalClient<impl Translator<VideoRequest> + ?Sized, CUSTOM>,
-) -> Result<VideoJobStatus, ModelError> {
-    Ok(VideoJobStatus::Succeeded {
+) -> Result<VideoEventStatus, ModelError> {
+    Ok(VideoEventStatus::Succeeded {
         response: decode_video(raw, client)?,
     })
 }
@@ -237,10 +240,10 @@ pub(super) fn completed_video<const CUSTOM: bool>(
 pub(super) fn video_failure<const CUSTOM: bool>(
     raw: &Value,
     client: &FalClient<impl ?Sized, CUSTOM>,
-) -> Option<VideoJobStatus> {
+) -> Option<VideoEventStatus> {
     raw.get("error").filter(|error| !error.is_null())?;
     let error = provider_failure(Provider::Fal, "video result", raw, &[&client.api_key]);
-    Some(VideoJobStatus::Failed {
+    Some(VideoEventStatus::Failed {
         message: error.message().to_owned(),
         raw_metadata: error
             .response_body()
@@ -250,17 +253,17 @@ pub(super) fn video_failure<const CUSTOM: bool>(
 
 #[cfg(test)]
 /// Maps pending fixtures using the existing public state representation.
-pub(super) fn video_status_from_pending(raw: Value) -> VideoJobStatus {
+pub(super) fn video_status_from_pending(raw: Value) -> VideoEventStatus {
     let status = raw["status"].as_str().unwrap_or("UNKNOWN");
     match status {
-        "IN_QUEUE" => VideoJobStatus::Queued {
+        "IN_QUEUE" => VideoEventStatus::Queued {
             queue_position: raw.get("queue_position").and_then(Value::as_u64),
             raw_metadata: Some(raw),
         },
-        "IN_PROGRESS" => VideoJobStatus::Running {
+        "IN_PROGRESS" => VideoEventStatus::Running {
             raw_metadata: Some(raw),
         },
-        other => VideoJobStatus::Failed {
+        other => VideoEventStatus::Failed {
             message: format!("Fal video job returned unknown status '{other}'"),
             raw_metadata: Some(raw),
         },

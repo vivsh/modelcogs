@@ -4,15 +4,26 @@ use crate::{JobOperation, JobReceipt, JobStatus, Submission, audio::generation::
 
 struct Fake;
 impl MusicBackend for Fake {
-    async fn submit(&self, _: &MusicRequest) -> Result<Submission<AudioResponse>, ModelError> {
-        Ok(Submission::Queued(JobReceipt::new(
-            "fake".into(),
-            Provider::Fal,
-            "fixture".into(),
-            JobOperation::Music { count: None },
-        )))
+    async fn submit(
+        &self,
+        _: &MusicRequest,
+        _headers: &::http::HeaderMap,
+    ) -> Result<Submission<AudioResponse>, ModelError> {
+        Ok(Submission::Queued(
+            JobReceipt::new(
+                "fake".into(),
+                Provider::Fal,
+                "fixture".into(),
+                JobOperation::Music { count: None },
+            )
+            .unwrap(),
+        ))
     }
-    async fn poll(&self, _: &JobReceipt) -> Result<JobStatus<AudioResponse>, ModelError> {
+    async fn poll(
+        &self,
+        _: &JobReceipt,
+        _headers: &::http::HeaderMap,
+    ) -> Result<JobStatus<AudioResponse>, ModelError> {
         Ok(JobStatus::Running { retry_after: None })
     }
 }
@@ -21,10 +32,7 @@ impl MusicBackend for Fake {
 #[tokio::test]
 async fn injected_music_backend() {
     let client = MusicClient::from_backend(Fake);
-    let Submission::Queued(receipt) = client
-        .submit(&MusicRequest::new("rain".into()))
-        .await
-        .unwrap()
+    let Submission::Queued(receipt) = client.submit(&MusicRequest::new("rain")).await.unwrap()
     else {
         panic!("expected queued music")
     };
@@ -38,7 +46,7 @@ async fn injected_music_backend() {
 #[tokio::test]
 async fn portable_controls_require_custom_backend_support() {
     let client = MusicClient::from_backend(Fake);
-    let request = MusicRequest::new("rain".into()).with_instrumental(true);
+    let request = MusicRequest::new("rain");
     client.validate(&request).unwrap();
     let request = request
         .with_settings(MusicSettings::default().with_duration(MusicDuration::TargetSeconds(12.0)));
@@ -56,7 +64,7 @@ async fn portable_controls_require_custom_backend_support() {
 #[test]
 fn duration_serialization_rejects_nonfinite_seconds() {
     for seconds in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-        let request = MusicRequest::new("score".into()).with_settings(
+        let request = MusicRequest::new("score").with_settings(
             MusicSettings::default().with_duration(MusicDuration::TargetSeconds(seconds)),
         );
         assert!(serde_json::to_value(&request).is_err());

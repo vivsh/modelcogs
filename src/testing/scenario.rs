@@ -14,7 +14,7 @@ use super::script::{
 type Outcome = Box<dyn Any + Send>;
 
 pub(super) fn mismatch(message: impl Into<String>) -> ModelError {
-    ModelError::new(ErrorKind::Validation, message)
+    ModelError::new(ErrorKind::ScriptMismatch, message)
 }
 
 /// One invocation of the scenario. Payloads and credentials are excluded.
@@ -225,6 +225,12 @@ impl ModelMock {
             Some(rule) => (rule.check)(invocation),
             None => Ok(()),
         }
+    }
+
+    /// Records failure applying a matched step without adding a second call.
+    pub(super) fn application_failure(&self, detail: String) -> Result<(), ModelError> {
+        self.lock()?.violation(detail);
+        Ok(())
     }
 
     pub(super) fn unexpected(&self, key: &Key, detail: String) -> ModelError {

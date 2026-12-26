@@ -34,11 +34,11 @@ async fn typed_speech_dispatch_returns_complete_pcm_with_metadata() {
         package: Package::Kokoro,
         locator: "kokoro-test".into(),
     });
-    let request = SpeechRequest::new("नमस्ते world".into()).with_settings(
+    let request = SpeechRequest::new("नमस्ते world").with_settings(
         SpeechSettings::default()
             .with_language("hi")
             .with_speed(1.25)
-            .with_format(SpeechFormat::Wav),
+            .with_format(AudioFormat::Wav),
     );
     let Submission::Complete(response) = client.submit(&request).await.unwrap() else {
         panic!("expected direct submission")
@@ -54,7 +54,7 @@ async fn typed_speech_dispatch_returns_complete_pcm_with_metadata() {
 #[test]
 fn speech_controls_reject_unsupported_inputs_and_mismatched_voice_names() {
     let package = Package::Supertonic3;
-    let request = SpeechRequest::new("words".into());
+    let request = SpeechRequest::new("words");
     assert_eq!(prepare(package, &request).unwrap().speaker, 0);
     for invalid in [
         request.clone().with_voice(Voice::id("wrong-scope", "F1")),
@@ -66,8 +66,8 @@ fn speech_controls_reject_unsupported_inputs_and_mismatched_voice_names() {
             .with_settings(SpeechSettings::default().with_speed(9.0)),
         request
             .clone()
-            .with_settings(SpeechSettings::default().with_format(SpeechFormat::Mp3)),
-        request.clone().with_instructions("whisper".into()),
+            .with_settings(SpeechSettings::default().with_format(AudioFormat::Mp3)),
+        request.clone().with_instructions("whisper"),
         request
             .clone()
             .with_provider_config(json!({"unsupported":true})),
@@ -115,7 +115,7 @@ fn kokoro_chunks_preserve_no_word_loss_and_reject_unsupported_scripts() {
 
 #[test]
 fn local_voice_indices_and_language_defaults_follow_the_pinned_package() {
-    let text = SpeechRequest::new("नमस्ते".into());
+    let text = SpeechRequest::new("नमस्ते");
     let hindi = text
         .clone()
         .with_settings(SpeechSettings::default().with_language("hi"));

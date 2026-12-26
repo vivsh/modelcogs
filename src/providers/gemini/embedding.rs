@@ -1,6 +1,7 @@
 use crate::core::error::http;
 use crate::embeddings::{
-    EmbedRequest, EmbedResponse, EmbeddingBackend, EmbeddingClient, EmbeddingOptions, contract,
+    EmbeddingBackend, EmbeddingClient, EmbeddingOptions, EmbeddingRequest, EmbeddingResponse,
+    contract,
 };
 use crate::{ModelError, ModelUrl, Provider, TokenUsage};
 use serde_json::{Value, json};
@@ -26,14 +27,15 @@ pub(crate) fn new_embedding_client(
     }))
 }
 impl EmbeddingBackend for GeminiEmbeddingBackend {
-    async fn embed(&self, request: &EmbedRequest) -> Result<EmbedResponse, ModelError> {
-        EmbeddingBackend::embed_with_headers(self, request, &::http::HeaderMap::new()).await
+    fn supports_embed_headers(&self) -> bool {
+        true
     }
-    async fn embed_with_headers(
+
+    async fn embed(
         &self,
-        request: &EmbedRequest,
+        request: &EmbeddingRequest,
         headers: &::http::HeaderMap,
-    ) -> Result<EmbedResponse, ModelError> {
+    ) -> Result<EmbeddingResponse, ModelError> {
         let mut translated;
         let effective = if let Some(policy) = self.options.translator() {
             policy.validate(&Provider::Gemini, request)?;
@@ -81,7 +83,7 @@ impl EmbeddingBackend for GeminiEmbeddingBackend {
 }
 
 /// Encodes typed controls using the current embedding configuration envelope.
-fn native_config(request: &EmbedRequest) -> Result<Value, ModelError> {
+fn native_config(request: &EmbeddingRequest) -> Result<Value, ModelError> {
     let mut config = json!({});
     if let Some(task) = &request.task_type {
         let value = serde_json::to_value(task)
@@ -101,7 +103,10 @@ fn native_config(request: &EmbedRequest) -> Result<Value, ModelError> {
 }
 
 /// Rejects unsupported controls before preparing a batch request.
-fn validate_request(options: &EmbeddingOptions, request: &EmbedRequest) -> Result<(), ModelError> {
+fn validate_request(
+    options: &EmbeddingOptions,
+    request: &EmbeddingRequest,
+) -> Result<(), ModelError> {
     contract::validate(request)?;
     contract::config(
         options.provider_config.as_ref(),
@@ -126,7 +131,10 @@ fn validate_request(options: &EmbeddingOptions, request: &EmbedRequest) -> Resul
 }
 
 /// Retains aggregate usage and raw provider evidence while checking every vector.
-fn decode_embeddings(raw: Value, request: &EmbedRequest) -> Result<EmbedResponse, ModelError> {
+fn decode_embeddings(
+    raw: Value,
+    request: &EmbeddingRequest,
+) -> Result<EmbeddingResponse, ModelError> {
     let data = raw["embeddings"]
         .as_array()
         .ok_or_else(|| ModelError::invalid("missing embeddings", &raw))?;

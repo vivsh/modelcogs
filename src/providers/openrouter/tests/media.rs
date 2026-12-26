@@ -34,9 +34,9 @@ async fn image_routes_and_decodes_both_forms() {
     let result = client
         .with_provider_header("X-Work", "still-42")
         .unwrap()
-        .generate_image(
-            &ImageRequest::new("A quiet garden".into())
-                .with_size("2K".into())
+        .generate_and_wait(
+            &ImageRequest::new("A quiet garden")
+                .with_canvas(crate::images::Canvas::NativeSize { label: "2K".into() })
                 .with_provider_config(json!({"quality":"high","aspect_ratio":"16:9"})),
         )
         .await
@@ -85,15 +85,15 @@ async fn speech_routes_and_buffers_audio() {
     let model = "hexgrad/kokoro-82m";
     let client = crate::providers::create_tts_client(
         &locator(&base, model),
-        TtsOptions::default().with_provider_config(json!({"voice":"default","speed":1.0})),
+        SpeechOptions::default().with_provider_config(json!({"voice":"default","speed":1.0})),
     )
     .unwrap();
-    let invalid = TtsRequest::new("hello".into()).with_voice(Voice::id("openai", "af_alloy"));
+    let invalid = SpeechRequest::new("hello").with_voice(Voice::id("openai", "af_alloy"));
     let error = client.submit(&invalid).await.unwrap_err();
     assert_eq!(error.kind(), ErrorKind::Validation);
     assert_eq!(error.provider(), Some(&Provider::OpenRouter));
 
-    let timestamps = TtsRequest::new("hello".into())
+    let timestamps = SpeechRequest::new("hello")
         .with_provider_config(json!({"timestamp_granularities":["word"]}));
     let error = client.submit(&timestamps).await.unwrap_err();
     assert_eq!(error.kind(), ErrorKind::UnsupportedCapability);
@@ -103,10 +103,10 @@ async fn speech_routes_and_buffers_audio() {
         .with_provider_header("X-Work", "speech-42")
         .unwrap()
         .submit(
-            &TtsRequest::new("hello".into())
+            &SpeechRequest::new("hello")
                 .with_voice(Voice::id("openrouter/hexgrad/kokoro-82m", "af_alloy"))
-                .with_format("mp3".into())
-                .with_instructions("Read softly.".into())
+                .with_native_format("mp3")
+                .with_instructions("Read softly.")
                 .with_provider_config(json!({"speed": 1.15, "response_format": "pcm"})),
         )
         .await
@@ -136,11 +136,11 @@ async fn speech_rejects_non_audio_success() {
     let (base, calls) = serve(vec![reply(json!({"audio":"YWJj","words":[]}))]);
     let client = crate::providers::create_tts_client(
         &locator(&base, "hexgrad/kokoro-82m"),
-        TtsOptions::default(),
+        SpeechOptions::default(),
     )
     .unwrap();
     let error = client
-        .submit(&TtsRequest::new("hello".into()))
+        .submit(&SpeechRequest::new("hello"))
         .await
         .unwrap_err();
     assert_eq!(error.kind(), ErrorKind::InvalidResponse);
@@ -164,7 +164,7 @@ async fn image_failure_preserves_sanitized_evidence() {
     )
     .unwrap();
     let error = client
-        .generate_image(&ImageRequest::new("hello".into()))
+        .generate_and_wait(&ImageRequest::new("hello"))
         .await
         .unwrap_err();
     assert_eq!(error.kind(), ErrorKind::Http);
@@ -210,7 +210,7 @@ async fn image_cost_distinguishes_zero_and_missing() {
         None,
     ] {
         let response = client
-            .generate_image(&ImageRequest::new("garden".into()))
+            .generate_and_wait(&ImageRequest::new("garden"))
             .await
             .unwrap();
         assert_eq!(response.provider_cost(), expected.as_ref());
@@ -240,14 +240,14 @@ async fn image_cost_preserves_precision_and_reports_bad_values() {
     let client =
         crate::providers::create_image_client(&locator(&base, "model"), ImageOptions::default())
             .unwrap();
-    let request = ImageRequest::new("garden".into());
-    let response = client.generate_image(&request).await.unwrap();
+    let request = ImageRequest::new("garden");
+    let response = client.generate_and_wait(&request).await.unwrap();
     assert_eq!(
         response.provider_cost().unwrap().amount().to_string(),
         "0.1234567890123456789012345678"
     );
     for _ in 0..3 {
-        let err = client.generate_image(&request).await.unwrap_err();
+        let err = client.generate_and_wait(&request).await.unwrap_err();
         assert_eq!(err.kind(), ErrorKind::InvalidResponse);
         assert_eq!(err.provider(), Some(&Provider::OpenRouter));
         assert_eq!(err.http_status(), Some(200));
@@ -285,7 +285,7 @@ async fn image_contract_failure_retains_sanitized_http_evidence() {
         let error = client
             .with_provider_header("X-Work", "work-secret")
             .unwrap()
-            .generate_image(&ImageRequest::new("garden".into()).with_settings(settings))
+            .generate_and_wait(&ImageRequest::new("garden").with_settings(settings))
             .await
             .unwrap_err();
         assert_eq!(error.kind(), ErrorKind::InvalidResponse);

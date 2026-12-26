@@ -49,7 +49,7 @@ impl VideoRoles {
                     ClosingFrame::Required => end_image.is_some(),
                 })
             }
-            VideoInput::TextToVideo | VideoInput::ReferenceToVideo { .. } => {
+            VideoInput::TextToVideo | VideoInput::ReferenceToVideo => {
                 !references.is_empty() && (self.image_references > 0 || self.video_references > 0)
             }
             VideoInput::MotionTransfer { .. } => self.motion,
@@ -260,7 +260,7 @@ impl VideoOutputMapping {
                 }
             }
         }
-        if let Some(canvas) = settings.canvas() {
+        if let Some(canvas) = settings.geometry() {
             self.canvas.write(fields, canvas)?;
         }
         if let Some(resolution) = settings.resolution() {

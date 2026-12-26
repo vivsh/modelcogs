@@ -3,8 +3,10 @@ use super::translation::{self, ImageMapping, Mappings, MediaBinding, Translator}
 use super::{BuiltinProviderFactory, ProviderFactory, url};
 use crate::audio::music::{MusicClient, MusicOptions, MusicRequest};
 use crate::audio::sound::{SoundClient, SoundOptions, SoundRequest};
-use crate::audio::stt::{SttClient, SttOptions, SttRequest};
-use crate::audio::tts::{TtsClient, TtsOptions, TtsRequest};
+use crate::audio::speech::{SpeechClient, SpeechOptions, SpeechRequest};
+use crate::audio::transcription::{
+    TranscriptionClient, TranscriptionOptions, TranscriptionRequest,
+};
 use crate::audio::voice_clone::{VoiceCloneClient, VoiceCloneOptions};
 use crate::audio::voice_design::{VoiceDesignClient, VoiceDesignOptions};
 use crate::embeddings::{EmbeddingClient, EmbeddingOptions};
@@ -48,14 +50,25 @@ macro_rules! factory_method {
     };
 }
 
+/// Adds the default-options form of an existing selector.
+macro_rules! default_selector {
+    ($kind:ident, $with:ident, $options:ident, $client:ident) => {
+        #[doc = concat!("Opens the ", stringify!($kind), " client with default options.")]
+        pub async fn $kind(&self, model: &str) -> Result<$client, ModelError> {
+            self.$with(model, $options::default()).await
+        }
+    };
+}
+
 /// Keeps the six typed registration pairs identical, including guarded overlap rules.
 macro_rules! media_methods {
     ($plain:ident, $guarded:ident, $register:ident, $rules:ident,
-     [$($bound:tt)+], $operation:literal, $kind:ident, $bind:ident, $options:ident, $client:ident) => {
+     [$($bound:tt)+], $operation:literal, $kind:ident, $with:ident, $bind:ident, $options:ident, $client:ident) => {
         factory_method!($kind, $bind, $options, $client, $operation);
+        default_selector!($kind, $with, $options, $client);
 
         #[doc = concat!("Opens the ", $operation, " client. Rejection or ambiguous translation is final.")]
-        pub async fn $kind(
+        pub async fn $with(
             &self,
             raw: &str,
             mut options: $options,
@@ -131,11 +144,12 @@ macro_rules! media_methods {
     feature = "local-object-detection"
 ))]
 macro_rules! vision_methods {
-    ($kind:ident, $bind:ident, $options:ident, $client:ident, $name:literal) => {
+    ($kind:ident, $with:ident, $bind:ident, $options:ident, $client:ident, $name:literal) => {
         factory_method!($kind, $bind, $options, $client, $name);
+        default_selector!($kind, $with, $options, $client);
 
         #[doc = concat!("Opens a ", $name, " client. Unknown models and invalid files fail during construction.")]
-        pub async fn $kind(&self, raw: &str, options: $options) -> Result<$client, ModelError> {
+        pub async fn $with(&self, raw: &str, options: $options) -> Result<$client, ModelError> {
             let url = url::parse_for(raw, false)?;
             self.factory(&self.$kind, &url, $name)?
                 .create(&url, options)
@@ -166,14 +180,14 @@ pub struct ProviderRegistry {
     pub(super) webhook_bindings: BTreeMap<String, Box<dyn super::webhook::ErasedWebhookVerifier>>,
     image: Factories<ImageOptions, ImageClient>,
     video: Factories<VideoOptions, VideoClient>,
-    tts: Factories<TtsOptions, TtsClient>,
-    stt: Factories<SttOptions, SttClient>,
+    speech: Factories<SpeechOptions, SpeechClient>,
+    transcription: Factories<TranscriptionOptions, TranscriptionClient>,
     sound: Factories<SoundOptions, SoundClient>,
     music: Factories<MusicOptions, MusicClient>,
     video_translators: Mappings<MediaBinding<dyn Translator<VideoRequest>>>,
     image_translators: Mappings<MediaBinding<ImageMapping>>,
-    tts_translators: Mappings<MediaBinding<dyn Translator<TtsRequest>>>,
-    stt_translators: Mappings<MediaBinding<dyn Translator<SttRequest>>>,
+    speech_translators: Mappings<MediaBinding<dyn Translator<SpeechRequest>>>,
+    transcription_translators: Mappings<MediaBinding<dyn Translator<TranscriptionRequest>>>,
     sound_translators: Mappings<MediaBinding<dyn Translator<SoundRequest>>>,
     music_translators: Mappings<MediaBinding<dyn Translator<MusicRequest>>>,
     llm_translators: Mappings<Arc<crate::llm::LlmTranslator>>,
@@ -188,7 +202,7 @@ impl ProviderRegistry {
     }
 
     /// Enables built-in capabilities wherever no explicit factory is bound.
-    pub fn with_builtins() -> Self {
+    pub fn with_builtin_transports() -> Self {
         Self {
             builtins: true,
             ..Self::default()
@@ -196,7 +210,7 @@ impl ProviderRegistry {
     }
 
     pub(crate) fn standalone_for(raw: &str) -> Result<Self, ModelError> {
-        let registry = Self::with_builtins();
+        let registry = Self::with_builtin_transports();
         #[cfg(feature = "builtin-catalog")]
         if raw
             .split_once(":///")
@@ -213,10 +227,13 @@ impl ProviderRegistry {
             Ok(registry)
         }
     }
-    #[cfg(test)]
-    pub(crate) fn standalone() -> Result<Self, ModelError> {
-        let registry = Self::with_builtins();
-        registry.with_catalog(&crate::catalog::ModelCatalog::builtin())
+    /// Enables built-in transports and the compiled catalogue when available.
+    pub fn standard() -> Result<Self, ModelError> {
+        let registry = Self::with_builtin_transports();
+        #[cfg(feature = "builtin-catalog")]
+        return registry.with_catalog(&crate::catalog::ModelCatalog::builtin());
+        #[cfg(not(feature = "builtin-catalog"))]
+        Ok(registry)
     }
 
     fn model_with_preset(
@@ -350,21 +367,7 @@ impl ProviderRegistry {
                     name,
                     Arc::new(mapping.clone()),
                     "LLM",
-                    |p| {
-                        self.builtins
-                            && matches!(
-                                p,
-                                Provider::Gemini
-                                    | Provider::OpenAi
-                                    | Provider::OpenRouter
-                                    | Provider::Anthropic
-                                    | Provider::Ollama
-                            )
-                            || self
-                                .llm
-                                .get(p.as_str())
-                                .is_some_and(|f| f.accepts_translators())
-                    },
+                    |provider| Self::supports_llm_translation(self.builtins, &self.llm, provider),
                 )?,
                 TranslatorDefinition::Embeddings(mapping) => Self::register_catalogue_policy(
                     &mut self.embedding_translators,
@@ -405,19 +408,19 @@ impl ProviderRegistry {
                 ),
                 TranslatorDefinition::Speech(mapping) => bind!(
                     MediaBinding::Translator(Arc::new(mapping.clone())),
-                    TtsOptions,
-                    tts,
-                    tts_translators,
-                    "tts",
-                    dyn Translator<TtsRequest>
+                    SpeechOptions,
+                    speech,
+                    speech_translators,
+                    "speech",
+                    dyn Translator<SpeechRequest>
                 ),
                 TranslatorDefinition::Transcription(mapping) => bind!(
                     MediaBinding::Translator(Arc::new(mapping.clone())),
-                    SttOptions,
-                    stt,
-                    stt_translators,
-                    "stt",
-                    dyn Translator<SttRequest>
+                    TranscriptionOptions,
+                    transcription,
+                    transcription_translators,
+                    "transcription",
+                    dyn Translator<TranscriptionRequest>
                 ),
                 TranslatorDefinition::Sound(mapping) => bind!(
                     MediaBinding::Translator(Arc::new(mapping.clone())),
@@ -458,19 +461,19 @@ impl ProviderRegistry {
                         ),
                         Speech => bind!(
                             MediaBinding::Protocol(Arc::clone(&binding)),
-                            TtsOptions,
-                            tts,
-                            tts_translators,
-                            "tts",
-                            dyn Translator<TtsRequest>
+                            SpeechOptions,
+                            speech,
+                            speech_translators,
+                            "speech",
+                            dyn Translator<SpeechRequest>
                         ),
                         Transcription => bind!(
                             MediaBinding::Protocol(Arc::clone(&binding)),
-                            SttOptions,
-                            stt,
-                            stt_translators,
-                            "stt",
-                            dyn Translator<SttRequest>
+                            TranscriptionOptions,
+                            transcription,
+                            transcription_translators,
+                            "transcription",
+                            dyn Translator<TranscriptionRequest>
                         ),
                         Sound => bind!(
                             MediaBinding::Protocol(Arc::clone(&binding)),
@@ -563,20 +566,7 @@ impl ProviderRegistry {
         translator: crate::llm::LlmTranslator,
     ) -> Result<Self, ModelError> {
         let (provider, path) = url::pattern(pattern)?;
-        if !(self.builtins
-            && matches!(
-                provider,
-                Provider::Gemini
-                    | Provider::OpenAi
-                    | Provider::OpenRouter
-                    | Provider::Anthropic
-                    | Provider::Ollama
-            ))
-            && !self
-                .llm
-                .get(provider.as_str())
-                .is_some_and(|f| f.accepts_translators())
-        {
+        if !Self::supports_llm_translation(self.builtins, &self.llm, &provider) {
             return Err(ModelError::unsupported(provider, "LLM translation"));
         }
         translation::register(
@@ -588,6 +578,26 @@ impl ProviderRegistry {
             "LLM",
         )?;
         Ok(self)
+    }
+
+    fn supports_llm_translation(
+        builtins: bool,
+        factories: &Factories<LlmOptions, LlmClient>,
+        provider: &Provider,
+    ) -> bool {
+        builtins
+            && matches!(
+                provider,
+                Provider::Gemini
+                    | Provider::OpenAi
+                    | Provider::OpenRouter
+                    | Provider::WaveSpeed
+                    | Provider::Anthropic
+                    | Provider::Ollama
+            )
+            || factories
+                .get(provider.as_str())
+                .is_some_and(|factory| factory.accepts_translators())
     }
 
     /// Registers an explicit embedding task policy for a model URL pattern.
@@ -622,8 +632,14 @@ impl ProviderRegistry {
 
     factory_method!(llm, with_llm_factory, LlmOptions, LlmClient, "llm");
 
+    default_selector!(llm, llm_with, LlmOptions, LlmClient);
+
     /// Opens an LLM after applying URL precedence. Validation or factory errors are final.
-    pub async fn llm(&self, raw: &str, mut options: LlmOptions) -> Result<LlmClient, ModelError> {
+    pub async fn llm_with(
+        &self,
+        raw: &str,
+        mut options: LlmOptions,
+    ) -> Result<LlmClient, ModelError> {
         let url = self.model_with_preset(raw, true, crate::catalog::Capability::Llm)?;
         options.translator = translation::select(&self.llm_translators, &url, "LLM")?;
         let factory = self.factory(&self.llm, &url, "llm")?;
@@ -647,8 +663,15 @@ impl ProviderRegistry {
         "embeddings"
     );
 
+    default_selector!(
+        embeddings,
+        embeddings_with,
+        EmbeddingOptions,
+        EmbeddingClient
+    );
+
     /// Opens an embedding client. Invalid settings and local session failures are returned.
-    pub async fn embeddings(
+    pub async fn embeddings_with(
         &self,
         raw: &str,
         mut options: EmbeddingOptions,
@@ -677,6 +700,7 @@ impl ProviderRegistry {
         [for<'a> Translator<ImagePlan<'a>>],
         "image",
         image,
+        image_with,
         with_image_factory,
         ImageOptions,
         ImageClient
@@ -689,66 +713,36 @@ impl ProviderRegistry {
         [Translator<VideoRequest>],
         "video",
         video,
+        video_with,
         with_video_factory,
         VideoOptions,
         VideoClient
     );
     media_methods!(
-        with_tts_translator,
-        with_tts_translator_if,
-        register_tts_translator,
-        tts_translators,
-        [Translator<TtsRequest>],
+        with_speech_translator,
+        with_speech_translator_if,
+        register_speech_translator,
+        speech_translators,
+        [Translator<SpeechRequest>],
         "text-to-speech",
-        tts,
-        with_tts_factory,
-        TtsOptions,
-        TtsClient
+        speech,
+        speech_with,
+        with_speech_factory,
+        SpeechOptions,
+        SpeechClient
     );
-    /// Opens a speech synthesis or conversion client.
-    pub async fn speech(&self, raw: &str, options: TtsOptions) -> Result<TtsClient, ModelError> {
-        self.tts(raw, options).await
-    }
-
-    /// Registers a speech mapping using the same rules as the legacy TTS name.
-    pub fn with_speech_translator(
-        self,
-        pattern: &str,
-        translator: impl Translator<TtsRequest> + 'static,
-    ) -> Result<Self, ModelError> {
-        self.with_tts_translator(pattern, translator)
-    }
-
-    /// Registers a speech mapping guarded by the actual model ID.
-    pub fn with_speech_translator_if(
-        self,
-        pattern: &str,
-        predicate: impl Fn(&str) -> bool + Send + Sync + 'static,
-        translator: impl Translator<TtsRequest> + 'static,
-    ) -> Result<Self, ModelError> {
-        self.with_tts_translator_if(pattern, predicate, translator)
-    }
-
-    /// Binds a speech factory, sharing legacy TTS registrations.
-    pub fn with_speech_factory(
-        self,
-        provider: Provider,
-        factory: impl ProviderFactory<TtsOptions, Client = TtsClient> + 'static,
-    ) -> Result<Self, ModelError> {
-        self.with_tts_factory(provider, factory)
-    }
-
     media_methods!(
-        with_stt_translator,
-        with_stt_translator_if,
-        register_stt_translator,
-        stt_translators,
-        [Translator<SttRequest>],
+        with_transcription_translator,
+        with_transcription_translator_if,
+        register_transcription_translator,
+        transcription_translators,
+        [Translator<TranscriptionRequest>],
         "speech-to-text",
-        stt,
-        with_stt_factory,
-        SttOptions,
-        SttClient
+        transcription,
+        transcription_with,
+        with_transcription_factory,
+        TranscriptionOptions,
+        TranscriptionClient
     );
     media_methods!(
         with_sound_translator,
@@ -758,6 +752,7 @@ impl ProviderRegistry {
         [Translator<SoundRequest>],
         "sound",
         sound,
+        sound_with,
         with_sound_factory,
         SoundOptions,
         SoundClient
@@ -770,6 +765,7 @@ impl ProviderRegistry {
         [Translator<MusicRequest>],
         "music",
         music,
+        music_with,
         with_music_factory,
         MusicOptions,
         MusicClient
@@ -782,8 +778,15 @@ impl ProviderRegistry {
         "voice design"
     );
 
+    default_selector!(
+        voice_design,
+        voice_design_with,
+        VoiceDesignOptions,
+        VoiceDesignClient
+    );
+
     /// Opens a voice design client without creating a preview. Factory errors are final.
-    pub async fn voice_design(
+    pub async fn voice_design_with(
         &self,
         raw: &str,
         options: VoiceDesignOptions,
@@ -803,8 +806,15 @@ impl ProviderRegistry {
         "voice cloning"
     );
 
+    default_selector!(
+        voice_clone,
+        voice_clone_with,
+        VoiceCloneOptions,
+        VoiceCloneClient
+    );
+
     /// Opens a voice cloning client without registering a voice. Factory errors are final.
-    pub async fn voice_clone(
+    pub async fn voice_clone_with(
         &self,
         raw: &str,
         options: VoiceCloneOptions,
@@ -820,6 +830,7 @@ impl ProviderRegistry {
     #[cfg(feature = "local-face-detection")]
     vision_methods!(
         face_detection,
+        face_detection_with,
         with_face_detection_factory,
         FaceDetectionOptions,
         FaceDetector,
@@ -829,6 +840,7 @@ impl ProviderRegistry {
     #[cfg(feature = "local-pose")]
     vision_methods!(
         head_pose,
+        head_pose_with,
         with_head_pose_factory,
         HeadPoseOptions,
         HeadPoseEstimator,
@@ -837,6 +849,7 @@ impl ProviderRegistry {
     #[cfg(feature = "local-pose")]
     vision_methods!(
         body_pose,
+        body_pose_with,
         with_body_pose_factory,
         BodyPoseOptions,
         BodyPoseDetector,
@@ -846,6 +859,7 @@ impl ProviderRegistry {
     #[cfg(feature = "local-object-detection")]
     vision_methods!(
         object_detection,
+        object_detection_with,
         with_object_detection_factory,
         ObjectDetectionOptions,
         ObjectDetector,

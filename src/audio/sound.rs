@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Immutable native defaults for a sound client.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 #[non_exhaustive]
 pub struct SoundOptions {
     pub(crate) translator: crate::registry::translation::Selection<SoundRequest>,
@@ -28,7 +28,7 @@ impl SoundOptions {
     /// Constructs a model-bound client without submitting generation.
     pub async fn create(self, model_url: &str) -> Result<SoundClient, ModelError> {
         crate::registry::ProviderRegistry::standalone_for(model_url)?
-            .sound(model_url, self)
+            .sound_with(model_url, self)
             .await
     }
     /// Sets native provider defaults.
@@ -102,7 +102,7 @@ fn serialize_duration<S: serde::Serializer>(
 }
 
 /// Caller-owned sound description, portable controls and native overrides.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct SoundRequest {
     /// Per-request HTTPS completion callback for supported queued providers.
@@ -114,10 +114,6 @@ pub struct SoundRequest {
     input: AudioInput,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     references: Vec<AudioData>,
-    /// Legacy target duration in seconds, taking precedence over native options.
-    pub duration_seconds: Option<f64>,
-    /// Legacy looping preference, taking precedence over native options.
-    pub looped: Option<bool>,
     /// Object-shaped native request overrides.
     pub provider_config: Option<Value>,
     #[serde(default, skip_serializing_if = "SoundSettings::is_empty")]
@@ -125,10 +121,14 @@ pub struct SoundRequest {
 }
 impl SoundRequest {
     /// Creates a request with all optional controls unset.
-    pub fn new(prompt: String) -> Self {
+    pub fn new(prompt: impl Into<String>) -> Self {
         Self {
-            prompt,
-            ..Self::default()
+            prompt: prompt.into(),
+            webhook_url: None,
+            input: AudioInput::default(),
+            references: Vec::new(),
+            provider_config: None,
+            settings: SoundSettings::default(),
         }
     }
     /// Selects the primary recording or prompt-driven generation.
@@ -155,12 +155,12 @@ impl SoundRequest {
         self
     }
 
-    /// Borrows the portable controls. Pre-settings saved requests have empty settings.
+    /// Borrows the portable controls.
     pub fn settings(&self) -> &SoundSettings {
         &self.settings
     }
 
-    /// Rejects invalid portable durations and overlapping legacy controls before dispatch.
+    /// Rejects invalid durations before dispatch.
     pub(crate) fn validate_settings(&self) -> Result<(), ModelError> {
         if self
             .settings
@@ -172,44 +172,33 @@ impl SoundRequest {
                 "sound duration must be positive and finite",
             ));
         }
-        for (duplicate, field) in [
-            (
-                self.duration_seconds.is_some() && self.settings.duration_seconds.is_some(),
-                "duration_seconds",
-            ),
-            (
-                self.looped.is_some() && self.settings.looped.is_some(),
-                "looped",
-            ),
-        ] {
-            if duplicate {
-                return Err(ModelError::new(
-                    crate::ErrorKind::Validation,
-                    format!("portable sound setting conflicts with legacy {field}"),
-                ));
-            }
-        }
         Ok(())
     }
 
-    /// Sets the legacy duration in seconds.
+    /// Sets the requested duration in seconds.
     pub fn with_duration_seconds(mut self, value: f64) -> Self {
-        self.duration_seconds = Some(value);
+        self.settings = self.settings.with_duration_seconds(value);
         self
     }
     /// Sets the looped control.
     pub fn with_looped(mut self, value: bool) -> Self {
-        self.looped = Some(value);
+        self.settings = self.settings.with_looped(value);
         self
     }
+    /// Requests an audio encoding.
+    pub fn with_format(mut self, format: AudioFormat) -> Self {
+        self.settings = self.settings.with_format(format);
+        self
+    }
+
     /// Sets native request overrides.
     pub fn with_provider_config(mut self, value: Value) -> Self {
         self.provider_config = Some(value);
         self
     }
     /// Requests a completion callback. Submission validates the URL and backend support.
-    pub fn with_webhook_url(mut self, value: String) -> Self {
-        self.webhook_url = Some(value);
+    pub fn with_webhook_url(mut self, value: impl Into<String>) -> Self {
+        self.webhook_url = Some(value.into());
         self
     }
 }
@@ -220,3 +209,5 @@ pub use client::{SoundBackend, SoundClient};
 #[cfg(test)]
 #[path = "tests/sound.rs"]
 mod tests;
+
+crate::core::debug::private_debug!(SoundRequest, SoundOptions);

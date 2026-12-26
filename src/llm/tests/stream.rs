@@ -13,7 +13,11 @@ impl LlmBackend for Legacy {
     fn options(&self) -> &LlmOptions {
         &self.options
     }
-    async fn execute(&self, _messages: &[Message]) -> Result<LlmResponse, ModelError> {
+    async fn execute(
+        &self,
+        _messages: &[Message],
+        _headers: &::http::HeaderMap,
+    ) -> Result<LlmResponse, ModelError> {
         Err(ModelError::unsupported(
             Provider::OpenAi,
             "fixture generation",
@@ -29,19 +33,24 @@ impl LlmBackend for Streaming {
     fn options(&self) -> &LlmOptions {
         self.0.options()
     }
-    async fn execute(&self, messages: &[Message]) -> Result<LlmResponse, ModelError> {
-        self.0.execute(messages).await
+    async fn execute(
+        &self,
+        messages: &[Message],
+        _headers: &::http::HeaderMap,
+    ) -> Result<LlmResponse, ModelError> {
+        self.0.execute(messages, &::http::HeaderMap::new()).await
     }
-    async fn execute_stream<'a>(
+    async fn stream<'a>(
         &'a self,
         _messages: &[Message],
+        _headers: &::http::HeaderMap,
     ) -> Result<LlmStream<'a>, ModelError> {
         Ok(Box::pin(stream::iter([
             Ok(LlmEvent::TextDelta {
                 text: self.model_url().model().into(),
             }),
             Ok(LlmEvent::Completed {
-                response: LlmResponse::new(Provider::OpenAi, LlmOutput::Output("done".into())),
+                response: LlmResponse::new(Provider::OpenAi, LlmOutput::Text("done".into())),
             }),
         ])))
     }
@@ -60,7 +69,7 @@ fn legacy() -> Legacy {
 async fn old_backend_defaults_to_explicit_unsupported() {
     let client = LlmClient::from_backend(legacy());
     let error = client
-        .execute_stream(&[Message::user("hello")])
+        .stream(&[Message::user("hello")])
         .await
         .err()
         .unwrap();
@@ -73,7 +82,7 @@ async fn old_backend_defaults_to_explicit_unsupported() {
 async fn handle_forwards_without_retaining_input_history() {
     let client = LlmClient::from_backend(Streaming(legacy()));
     let messages = vec![Message::user("hello")];
-    let mut events = client.execute_stream(&messages).await.unwrap();
+    let mut events = client.stream(&messages).await.unwrap();
     drop(messages);
     assert!(
         matches!(events.next().await.unwrap().unwrap(), LlmEvent::TextDelta { text } if text == "test")
@@ -92,9 +101,13 @@ fn streaming_remains_send() {
     fn send<T: Send>(_: T) {}
     let client = LlmClient::from_backend(Streaming(legacy()));
     let messages = [Message::user("hello")];
-    send(LlmBackend::execute_stream(&client, &messages));
+    send(LlmBackend::stream(
+        &client,
+        &messages,
+        &::http::HeaderMap::new(),
+    ));
     send(async {
-        let _ = client.execute_stream(&messages).await?.next().await;
+        let _ = client.stream(&messages).await?.next().await;
         Ok::<_, ModelError>(())
     });
 }

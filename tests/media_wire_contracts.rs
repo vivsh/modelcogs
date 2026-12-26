@@ -8,8 +8,8 @@ use modelcogs::audio::{
     generation::AudioData,
     music::{MusicOptions, MusicRequest},
     sound::{SoundOptions, SoundRequest},
-    stt::{SttOptions, SttRequest},
-    tts::{TtsOptions, TtsRequest, TtsSettings},
+    speech::{SpeechOptions, SpeechRequest, SpeechSettings},
+    transcription::{TranscriptionOptions, TranscriptionRequest},
 };
 use modelcogs::images::{ImageData, ImageOptions, ImageRequest, ImageSettings};
 use modelcogs::video::{
@@ -76,7 +76,7 @@ async fn fal_image_contracts() {
                 .create(&route("fal", &model, &base))
                 .await
                 .unwrap();
-            let mut request = ImageRequest::new("Test".into())
+            let mut request = ImageRequest::new("Test")
                 .with_settings(ImageSettings::default().with_count(1))
                 .with_provider_config(json!({"seed":9}));
             let mut expected = json!({"prompt":"Test","seed":9,"model":model,"num_images":1});
@@ -95,7 +95,12 @@ async fn fal_image_contracts() {
             }
             assert!(calls.try_recv().is_err());
             assert_eq!(
-                client.generate_image(&request).await.unwrap().images.len(),
+                client
+                    .generate_and_wait(&request)
+                    .await
+                    .unwrap()
+                    .images
+                    .len(),
                 1
             );
             assert_eq!(fal_body(calls.try_recv().unwrap(), &model), expected);
@@ -121,13 +126,13 @@ async fn fal_speech_contracts() {
         ("fal-ai/qwen-3-tts/text-to-speech/1.7b", "text"),
     ] {
         let (base, calls) = serve(vec![ack(model)]);
-        let client = TtsOptions::default()
+        let client = SpeechOptions::default()
             .create(&route("fal", model, &base))
             .await
             .unwrap();
-        let request = TtsRequest::new("Hello".into());
+        let request = SpeechRequest::new("Hello");
         let error = client
-            .validate(&request.clone().with_format("bad".into()))
+            .validate(&request.clone().with_native_format("bad"))
             .unwrap_err();
         assert_eq!(error.kind(), ErrorKind::Validation);
         assert!(error.message().contains("legacy Fal format selector"));
@@ -135,7 +140,7 @@ async fn fal_speech_contracts() {
         let Submission::Queued(job) = client.submit(&request).await.unwrap() else {
             panic!("expected fal receipt")
         };
-        assert_eq!(job.provider_model, model);
+        assert_eq!(job.provider_model(), model);
         let mut expected = json!({(key):"Hello"});
         if model.contains("minimax") {
             expected["output_format"] = json!("url");
@@ -151,13 +156,13 @@ async fn fal_speech_contracts() {
 #[tokio::test]
 async fn fal_speech_nested_conflict() {
     let (base, calls) = serve(vec![]);
-    let client = TtsOptions::default()
+    let client = SpeechOptions::default()
         .with_provider_config(json!({"voice_setting":{"speed":1.1}}))
         .create(&route("fal", "fal-ai/minimax/speech-2.8-hd", &base))
         .await
         .unwrap();
-    let request = TtsRequest::new("Hello".into())
-        .with_settings(TtsSettings::default().with_speed(0.8))
+    let request = SpeechRequest::new("Hello")
+        .with_settings(SpeechSettings::default().with_speed(0.8))
         .with_provider_config(json!({"voice_setting":{"pitch":3}}));
     let error = client.submit(&request).await.unwrap_err();
     assert_eq!(error.kind(), ErrorKind::Validation);
@@ -173,16 +178,24 @@ async fn fal_transcription_contracts() {
         "fal-ai/elevenlabs/speech-to-text/scribe-v2",
     ] {
         let (base, calls) = serve(vec![ack(model)]);
-        let client = SttOptions::default()
+        let client = TranscriptionOptions::default()
             .create(&route("fal", model, &base))
             .await
             .unwrap();
         let error = client
-            .validate(&SttRequest::new("audio/wav".into(), vec![]))
+            .validate(&TranscriptionRequest::new(
+                modelcogs::audio::generation::AudioData::Bytes {
+                    mime_type: "audio/wav".into(),
+                    data: vec![],
+                },
+            ))
             .unwrap_err();
         assert_eq!(error.kind(), ErrorKind::Validation);
         assert!(error.message().contains("audio must not be empty"));
-        let request = SttRequest::new("audio/wav".into(), vec![1, 2, 3]);
+        let request = TranscriptionRequest::new(modelcogs::audio::generation::AudioData::Bytes {
+            mime_type: "audio/wav".into(),
+            data: vec![1, 2, 3],
+        });
         assert!(matches!(
             client.submit(&request).await.unwrap(),
             Submission::Queued(_)
@@ -207,7 +220,7 @@ async fn fal_audio_generation_contracts() {
             .create(&route("fal", model, &base))
             .await
             .unwrap();
-        let request = SoundRequest::new("wind".into());
+        let request = SoundRequest::new("wind");
         let error = client
             .validate(&SoundRequest::new(String::new()))
             .unwrap_err();
@@ -237,7 +250,7 @@ async fn fal_audio_generation_contracts() {
             .create(&route("fal", model, &base))
             .await
             .unwrap();
-        let mut request = MusicRequest::new("fixture".into());
+        let mut request = MusicRequest::new("fixture");
         let mut expected = json!({"prompt":"fixture"});
         if model.contains("elevenlabs") {
             expected["output_format"] = json!("mp3_44100_128");
@@ -252,7 +265,7 @@ async fn fal_audio_generation_contracts() {
         assert_eq!(error.kind(), ErrorKind::Validation);
         assert!(error.message().contains("prompt must not be blank"));
         assert!(
-            matches!(client.submit(&request).await.unwrap(), Submission::Queued(job) if job.provider_model == model)
+            matches!(client.submit(&request).await.unwrap(), Submission::Queued(job) if job.provider_model() == model)
         );
         assert_eq!(fal_body(calls.try_recv().unwrap(), model), expected);
     }
@@ -304,9 +317,7 @@ async fn fal_video_contracts() {
                 json!({"prompt":"Test","first_frame_url":url,"last_frame_url":url}),
             ),
             "refs" => (
-                VideoInput::ReferenceToVideo {
-                    references: vec![VideoReference::Image(frame())],
-                },
+                VideoInput::ReferenceToVideo,
                 json!({"prompt":"Test","image_urls":[url],"task":"reference"}),
             ),
             "sync" => (
@@ -336,6 +347,9 @@ async fn fal_video_contracts() {
             },
             input,
         );
+        if role == "refs" {
+            request = request.with_reference(VideoReference::Image(frame()));
+        }
         if role == "motion" {
             request = request.with_provider_config(json!({"character_orientation":"video"}));
         }
@@ -346,7 +360,16 @@ async fn fal_video_contracts() {
         assert_eq!(error.kind(), ErrorKind::UnsupportedCapability);
         assert!(error.to_string().contains("duration"));
         assert!(calls.try_recv().is_err());
-        assert_eq!(client.submit(&request).await.unwrap().provider_model, model);
+        assert_eq!(
+            client
+                .submit(&request)
+                .await
+                .unwrap()
+                .into_receipt()
+                .unwrap()
+                .provider_model(),
+            model
+        );
         assert_eq!(fal_body(calls.try_recv().unwrap(), model), expected);
     }
 }
@@ -371,7 +394,7 @@ async fn openrouter_video_contracts() {
             .await
             .unwrap();
         let request = VideoRequest::new(
-            "Test".into(),
+            "Test",
             VideoInput::ImageToVideo {
                 start_image: frame(),
                 end_image: None,
@@ -384,7 +407,16 @@ async fn openrouter_video_contracts() {
         assert_eq!(error.kind(), ErrorKind::UnsupportedCapability);
         assert!(error.to_string().contains("duration"));
         assert!(calls.try_recv().is_err());
-        assert_eq!(client.submit(&request).await.unwrap().provider_model, model);
+        assert_eq!(
+            client
+                .submit(&request)
+                .await
+                .unwrap()
+                .into_receipt()
+                .unwrap()
+                .provider_model(),
+            model
+        );
         let wire = calls.try_recv().unwrap();
         assert!(wire.starts_with("POST /videos "));
         let body: Value = serde_json::from_str(wire.split_once("\r\n\r\n").unwrap().1).unwrap();
@@ -420,9 +452,9 @@ async fn queued_contracts_reject_unsupported_roles_before_http() {
             .create(&route(provider, video, &base))
             .await
             .unwrap();
-        let edit = ImageRequest::new("Test".into()).with_references(vec![frame()]);
-        let text = VideoRequest::new("Test".into(), VideoInput::TextToVideo);
-        let edit_error = pictures.generate_image(&edit).await.unwrap_err();
+        let edit = ImageRequest::new("Test").with_references(vec![frame()]);
+        let text = VideoRequest::new("Test", VideoInput::TextToVideo);
+        let edit_error = pictures.generate_and_wait(&edit).await.unwrap_err();
         let role_error = videos.submit(&text).await.unwrap_err();
         for error in [&edit_error, &role_error] {
             assert_eq!(error.kind(), ErrorKind::UnsupportedCapability);

@@ -53,7 +53,7 @@ fn authenticates_reference_event_without_retaining_replay_state() {
             event.job_id,
             "models/veo-3.1-fast-generate-preview/operations/job_123"
         );
-        let VideoJobStatus::Succeeded { response } = event.status else {
+        let VideoEventStatus::Succeeded { response } = event.status else {
             panic!("expected completed video");
         };
         assert_eq!(response.videos.len(), 1);
@@ -275,7 +275,8 @@ async fn registered_gemini_callback_resumes_video() {
         return;
     }
 
-    let registry = ProviderRegistry::standalone()
+    let registry = ProviderRegistry::with_builtin_transports()
+        .with_catalog(&crate::catalog::ModelCatalog::builtin())
         .unwrap()
         .with_webhook_binding(
             "veo",
@@ -302,16 +303,15 @@ async fn registered_gemini_callback_resumes_video() {
     let route =
         format!("gemini:///veo-3.1-fast-generate-preview?base_url={base}&api_key_env={API_ENV}");
     let client = registry
-        .video(&route, VideoOptions::default())
+        .video_with(&route, VideoOptions::default())
         .await
         .unwrap();
     let receipt = client
-        .submit(&VideoRequest::new(
-            "sunrise".into(),
-            VideoInput::TextToVideo,
-        ))
+        .submit(&VideoRequest::new("sunrise", VideoInput::TextToVideo))
         .await
-        .unwrap();
+        .unwrap()
+        .into_receipt()
+        .expect("video is queued");
     drop(client);
     let saved: JobReceipt = serde_json::from_slice(&serde_json::to_vec(&receipt).unwrap()).unwrap();
     let body =
@@ -332,7 +332,7 @@ async fn registered_gemini_callback_resumes_video() {
         saved.id
     );
     let client = registry
-        .video(&route, VideoOptions::default())
+        .video_with(&route, VideoOptions::default())
         .await
         .unwrap();
     assert!(matches!(

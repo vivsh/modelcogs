@@ -6,7 +6,7 @@ use super::super::*;
 fn tts_payload(
     model: &str,
     config: &Option<Value>,
-    request: &TtsRequest,
+    request: &SpeechRequest,
 ) -> Result<Map<String, Value>, ModelError> {
     let url = crate::catalog::fixture_url(&format!("fal:///{model}"))?;
     let mapper = tts_mapper(&url)?;
@@ -23,7 +23,7 @@ fn tts_payload(
 fn stt_payload(
     model: &str,
     config: &Option<Value>,
-    request: &SttRequest,
+    request: &TranscriptionRequest,
 ) -> Result<Map<String, Value>, ModelError> {
     let url = crate::catalog::fixture_url(&format!("fal:///{model}"))?;
     let mapper = stt_mapper(&url)?;
@@ -39,7 +39,7 @@ fn stt_payload(
 /// MiniMax leaves its voice settings absent when the caller relies on provider defaults.
 #[test]
 fn minimax_speech_uses_the_provider_default_voice() {
-    let payload = tts_payload(MINIMAX_SPEECH, &None, &TtsRequest::new("Hello".into())).unwrap();
+    let payload = tts_payload(MINIMAX_SPEECH, &None, &SpeechRequest::new("Hello")).unwrap();
     assert_eq!(
         Value::Object(payload),
         json!({"prompt": "Hello", "output_format": "url"})
@@ -49,10 +49,10 @@ fn minimax_speech_uses_the_provider_default_voice() {
 /// Explicit identity takes precedence over conflicting native embedding fields and reference text.
 #[test]
 fn typed_voice_removes_competing_native_identity() {
-    let payload=tts_payload(super::super::super::voice::SPEECH, &None, &TtsRequest {
+    let payload=tts_payload(super::super::super::voice::SPEECH, &None, &SpeechRequest {
         input:"Hello".into(), voice:Some(crate::audio::voice::Voice::id("fal/qwen3-tts-1.7b","Ryan")),
         provider_config:Some(json!({"speaker_voice_embedding_file_url":"bad", "reference_text":"bad", "voice":"bad"})),
-        language:Some("en".into()), instructions:Some("Speak softly".into()),..Default::default()
+        language:Some("en".into()), instructions:Some("Speak softly".into()),..SpeechRequest::new("")
     }).unwrap();
     assert_eq!(payload["voice"], "Ryan");
     assert_eq!(payload["language"], "English");
@@ -65,11 +65,11 @@ fn typed_voice_removes_competing_native_identity() {
 #[test]
 fn eleven_v3_preserves_audio_tags_and_settings() {
     let input = "[whispers] Stay close. [laughs] I was only teasing.";
-    let request = TtsRequest {
+    let request = SpeechRequest {
         input: input.into(),
         voice: Some(crate::audio::voice::Voice::id("fal/elevenlabs", "Rachel")),
         provider_config: Some(json!({"stability":0.5,"text":"ignored","voice":"ignored"})),
-        ..Default::default()
+        ..SpeechRequest::new("")
     };
     let payload = tts_payload(ELEVENLABS_V3, &Some(json!({"stability":1.0})), &request).unwrap();
     assert_eq!(payload["text"], input);
@@ -80,9 +80,9 @@ fn eleven_v3_preserves_audio_tags_and_settings() {
     let plain = tts_payload(
         ELEVENLABS_V3,
         &None,
-        &TtsRequest {
+        &SpeechRequest {
             input: input.into(),
-            ..Default::default()
+            ..SpeechRequest::new("")
         },
     )
     .unwrap();
@@ -93,11 +93,11 @@ fn eleven_v3_preserves_audio_tags_and_settings() {
 #[test]
 fn tts_configuration_precedence() {
     let config = Some(json!({"speed":0.9,"stability":0.2,"text":"old", "voice":"old"}));
-    let request = TtsRequest {
+    let request = SpeechRequest {
         input: "Hello".into(),
         voice: Some(crate::audio::voice::Voice::id("fal/elevenlabs", "Aria")),
         provider_config: Some(json!({"speed":1.1,"text":"override","voice":"override"})),
-        ..Default::default()
+        ..SpeechRequest::new("")
     };
     let payload = tts_payload(ELEVENLABS, &config, &request).unwrap();
     assert_eq!(payload["text"], "Hello");
@@ -108,9 +108,9 @@ fn tts_configuration_precedence() {
     let payload = tts_payload(
         KOKORO,
         &None,
-        &TtsRequest {
+        &SpeechRequest {
             input: "Hi".into(),
-            ..Default::default()
+            ..SpeechRequest::new("")
         },
     )
     .unwrap();
@@ -121,18 +121,18 @@ fn tts_configuration_precedence() {
 /// Refuses unsupported models, empty input, explicit format and malformed configuration locally.
 #[test]
 fn rejects_invalid_tts_requests() {
-    let valid = TtsRequest {
+    let valid = SpeechRequest {
         input: "Hi".into(),
-        ..Default::default()
+        ..SpeechRequest::new("")
     };
     assert!(tts_payload("unknown", &None, &valid).is_err());
     for request in [
-        TtsRequest::default(),
-        TtsRequest {
+        SpeechRequest::new(""),
+        SpeechRequest {
             format: Some("mp3".into()),
             ..valid.clone()
         },
-        TtsRequest {
+        SpeechRequest {
             provider_config: Some(json!([])),
             ..valid.clone()
         },
@@ -145,8 +145,11 @@ fn rejects_invalid_tts_requests() {
 /// Encodes binary bytes faithfully and keeps language settings in the selected native schema.
 #[test]
 fn stt_data_uri_and_precedence() {
-    let request = SttRequest::new("audio/wav".into(), vec![0, 255, 1, 128])
-        .with_provider_config(json!({"audio_url":"untrusted", "language":null}));
+    let request = TranscriptionRequest::new(crate::audio::generation::AudioData::Bytes {
+        mime_type: "audio/wav".into(),
+        data: vec![0, 255, 1, 128],
+    })
+    .with_provider_config(json!({"audio_url":"untrusted", "language":null}));
     for model in [WIZPER, SCRIBE] {
         let payload = stt_payload(model, &Some(json!({"language":"en"})), &request).unwrap();
         assert_eq!(payload["audio_url"], "data:audio/wav;base64,AP8BgA==");
@@ -157,7 +160,10 @@ fn stt_data_uri_and_precedence() {
 /// Rejects invalid MIME syntax, empty audio, unsupported models and non-object settings.
 #[test]
 fn rejects_invalid_stt_requests() {
-    let mut request = SttRequest::new("audio/wav".into(), vec![1]);
+    let mut request = TranscriptionRequest::new(crate::audio::generation::AudioData::Bytes {
+        mime_type: "audio/wav".into(),
+        data: vec![1],
+    });
     assert!(stt_payload("unknown", &None, &request).is_err());
     assert!(stt_payload(WIZPER, &Some(json!(1)), &request).is_err());
     for mime in [
@@ -166,10 +172,16 @@ fn rejects_invalid_stt_requests() {
         "audio/wav\r\nsecret",
         "audio/wav;secret=foo",
     ] {
-        request = SttRequest::new(mime.into(), vec![1]);
+        request = TranscriptionRequest::new(crate::audio::generation::AudioData::Bytes {
+            mime_type: mime.into(),
+            data: vec![1],
+        });
         assert!(stt_payload(WIZPER, &None, &request).is_err());
     }
-    request = SttRequest::new("audio/wav".into(), vec![]);
+    request = TranscriptionRequest::new(crate::audio::generation::AudioData::Bytes {
+        mime_type: "audio/wav".into(),
+        data: vec![],
+    });
     assert!(stt_payload(WIZPER, &None, &request).is_err());
 }
 
@@ -195,7 +207,7 @@ fn seed_audio_speech_uses_the_typed_voice_reference() {
     use crate::audio::voice::{Voice, VoiceData, VoiceSample};
 
     let mut request =
-        TtsRequest::new("Narrator (sad): \"Wait.\"\nNarrator (angry): \"Answer me!\"".into());
+        SpeechRequest::new("Narrator (sad): \"Wait.\"\nNarrator (angry): \"Answer me!\"");
     request.language = Some("en".into());
     request.provider_config = Some(json!({
         "audio_urls": ["https://example.com/unused.mp3"],

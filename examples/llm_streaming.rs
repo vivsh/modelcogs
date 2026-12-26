@@ -1,5 +1,6 @@
 //! Streams text and provisional tool progress through the existing LLM client.
 //! Running this example makes one generation request only when URL and prompt are supplied.
+//! With `WAVESPEED_API_KEY` set, try `cargo run --example llm_streaming -- wavespeed:///deepseek/deepseek-v4-flash "What is the weather in Pune?"`.
 
 use futures_util::StreamExt;
 use modelcogs::ModelError;
@@ -16,13 +17,13 @@ async fn main() -> Result<(), ModelError> {
     }
     let client = LlmOptions::default()
         .with_tools(vec![ToolDefinition::new(
-            "get_weather".into(),
-            "Get the weather for a city".into(),
+            "get_weather",
+            "Get the weather for a city",
             json!({"type":"object", "properties":{"city":{"type":"string"}}, "required":["city"]}),
         )])
         .create(&args[0])
         .await?;
-    let mut events = client.execute_stream(&[Message::user(&args[1])]).await?;
+    let mut events = client.stream(&[Message::user(&args[1])]).await?;
     while let Some(event) = events.next().await {
         match event? {
             LlmEvent::TextDelta { text } => print!("{text}"),
@@ -47,7 +48,8 @@ async fn main() -> Result<(), ModelError> {
 fn show_completed(response: LlmResponse) {
     println!("\nCompleted; reported usage: {:?}", response.usage);
     match response.output {
-        LlmOutput::Output(value) => println!("Final output: {value}"),
+        LlmOutput::Text(value) => println!("Final text: {value}"),
+        LlmOutput::Json(value) => println!("Final JSON: {value}"),
         LlmOutput::ToolCalls { calls, .. } => {
             for call in calls {
                 println!(

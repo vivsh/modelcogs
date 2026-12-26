@@ -64,7 +64,10 @@ async fn provider_count_uses_full_request_envelope() {
         .with_base_url(url.parse().unwrap())
         .build()
         .unwrap();
-    let count = c.count_content_tokens("summary").await.unwrap();
+    let count = c
+        .count_content_tokens("summary", &::http::HeaderMap::new())
+        .await
+        .unwrap();
     assert_eq!(count.input_tokens, 27);
     let request = rx.recv().unwrap();
     assert!(request.lines().next().unwrap().contains(":countTokens"));
@@ -93,7 +96,7 @@ async fn invalid_execution_cap_never_dispatches() {
     let mut c = client(LlmOptions::default());
     c.options.max_output_tokens = Some(0);
     assert!(matches!(
-        c.execute(&[Message::user("x")]).await,
+        c.execute(&[Message::user("x")], &::http::HeaderMap::new()).await,
         Err(error) if error.kind() == crate::core::ErrorKind::Validation
     ));
     assert!(matches!(
@@ -138,7 +141,13 @@ async fn full_native_count_matches_generation_request() {
             .build(),
     )
     .unwrap();
-    assert_eq!(c.count_tokens(&messages).await.unwrap().input_tokens, 99);
+    assert_eq!(
+        c.count_tokens(&messages, &::http::HeaderMap::new())
+            .await
+            .unwrap()
+            .input_tokens,
+        99
+    );
     let request = rx.recv().unwrap();
     let wire: Value = serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
     for field in [
@@ -164,7 +173,10 @@ async fn native_count_failure_is_explicit() {
             .with_base_url(url.parse().unwrap())
             .build()
             .unwrap();
-        let error = c.count_content_tokens("summary").await.unwrap_err();
+        let error = c
+            .count_content_tokens("summary", &::http::HeaderMap::new())
+            .await
+            .unwrap_err();
         if status == 404 {
             assert!(error.kind() == crate::core::ErrorKind::UnsupportedCapability);
         } else {

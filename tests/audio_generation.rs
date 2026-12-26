@@ -9,28 +9,50 @@ use modelcogs::{ModelError, ModelUrl, Provider};
 
 struct Fake;
 impl SoundBackend for Fake {
-    async fn submit(&self, _: &SoundRequest) -> Result<Submission<AudioResponse>, ModelError> {
-        Ok(Submission::Queued(JobReceipt::new(
-            "sound".into(),
-            Provider::External("audio-test".into()),
-            "sound-model".into(),
-            JobOperation::Sound,
-        )))
+    async fn submit(
+        &self,
+        _: &SoundRequest,
+        _headers: &::http::HeaderMap,
+    ) -> Result<Submission<AudioResponse>, ModelError> {
+        Ok(Submission::Queued(
+            JobReceipt::new(
+                "sound".into(),
+                Provider::External("audio-test".into()),
+                "sound-model".into(),
+                JobOperation::Sound,
+            )
+            .unwrap(),
+        ))
     }
-    async fn poll(&self, _: &JobReceipt) -> Result<JobStatus<AudioResponse>, ModelError> {
+    async fn poll(
+        &self,
+        _: &JobReceipt,
+        _headers: &::http::HeaderMap,
+    ) -> Result<JobStatus<AudioResponse>, ModelError> {
         Ok(JobStatus::Running { retry_after: None })
     }
 }
 impl MusicBackend for Fake {
-    async fn submit(&self, _: &MusicRequest) -> Result<Submission<AudioResponse>, ModelError> {
-        Ok(Submission::Queued(JobReceipt::new(
-            "music".into(),
-            Provider::External("audio-test".into()),
-            "music-model".into(),
-            JobOperation::Music { count: None },
-        )))
+    async fn submit(
+        &self,
+        _: &MusicRequest,
+        _headers: &::http::HeaderMap,
+    ) -> Result<Submission<AudioResponse>, ModelError> {
+        Ok(Submission::Queued(
+            JobReceipt::new(
+                "music".into(),
+                Provider::External("audio-test".into()),
+                "music-model".into(),
+                JobOperation::Music { count: None },
+            )
+            .unwrap(),
+        ))
     }
-    async fn poll(&self, _: &JobReceipt) -> Result<JobStatus<AudioResponse>, ModelError> {
+    async fn poll(
+        &self,
+        _: &JobReceipt,
+        _headers: &::http::HeaderMap,
+    ) -> Result<JobStatus<AudioResponse>, ModelError> {
         Ok(JobStatus::Running { retry_after: None })
     }
 }
@@ -57,30 +79,22 @@ async fn external_audio_factory() {
         .with_sound_factory(modelcogs::Provider::External("audio-test".into()), Fake)
         .unwrap();
     let sound = registry
-        .sound("audio-test:///sound-model", SoundOptions::default())
+        .sound_with("audio-test:///sound-model", SoundOptions::default())
         .await
         .unwrap();
     let music = registry
-        .music("audio-test:///music-model", MusicOptions::default())
+        .music_with("audio-test:///music-model", MusicOptions::default())
         .await
         .unwrap();
     drop(registry);
-    let Submission::Queued(s) = sound
-        .submit(&SoundRequest::new("rain".into()))
-        .await
-        .unwrap()
-    else {
+    let Submission::Queued(s) = sound.submit(&SoundRequest::new("rain")).await.unwrap() else {
         panic!("expected queued sound")
     };
-    let Submission::Queued(m) = music
-        .submit(&MusicRequest::new("jazz".into()))
-        .await
-        .unwrap()
-    else {
+    let Submission::Queued(m) = music.submit(&MusicRequest::new("jazz")).await.unwrap() else {
         panic!("expected queued music")
     };
-    assert_eq!(s.id, "sound");
-    assert_eq!(m.id, "music");
+    assert_eq!(s.id(), "sound");
+    assert_eq!(m.id(), "music");
     assert!(matches!(
         sound.poll(&s).await.unwrap(),
         JobStatus::Running { .. }
@@ -95,7 +109,7 @@ async fn external_audio_factory() {
 #[tokio::test]
 async fn legacy_backend_requires_header_opt_in() {
     let client = MusicClient::from_backend(Fake);
-    let request = MusicRequest::new("jazz".into());
+    let request = MusicRequest::new("jazz");
     assert_eq!(
         client
             .with_provider_header("X-Work", "42")
@@ -107,7 +121,7 @@ async fn legacy_backend_requires_header_opt_in() {
         modelcogs::ErrorKind::UnsupportedCapability
     );
     assert!(
-        matches!(client.submit(&request).await.unwrap(), Submission::Queued(job) if job.id == "music")
+        matches!(client.submit(&request).await.unwrap(), Submission::Queued(job) if job.id() == "music")
     );
 }
 
@@ -115,10 +129,10 @@ async fn legacy_backend_requires_header_opt_in() {
 #[tokio::test]
 async fn legacy_backend_requires_webhook_opt_in() {
     let client = MusicClient::from_backend(Fake);
-    let request = MusicRequest::new("jazz".into());
+    let request = MusicRequest::new("jazz");
     let callback = request
         .clone()
-        .with_webhook_url("https://hooks.example/job".into());
+        .with_webhook_url("https://hooks.example/job");
     assert_eq!(
         client.submit(&callback).await.unwrap_err().kind(),
         modelcogs::ErrorKind::UnsupportedCapability
@@ -134,6 +148,6 @@ async fn legacy_backend_requires_webhook_opt_in() {
         modelcogs::ErrorKind::UnsupportedCapability
     );
     assert!(
-        matches!(client.submit(&request).await.unwrap(), Submission::Queued(job) if job.id == "music")
+        matches!(client.submit(&request).await.unwrap(), Submission::Queued(job) if job.id() == "music")
     );
 }

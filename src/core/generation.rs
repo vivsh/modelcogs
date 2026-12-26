@@ -2,8 +2,6 @@
 use crate::{ErrorKind, ModelError, Provider, TokenUsage};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Deserializer, Serialize};
-use std::future::Future;
-use std::pin::Pin;
 
 /// Provider-reported charge for the entire generation, including all returned artifacts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -87,17 +85,6 @@ pub trait GenerationMetadata {
     fn token_usage(&self) -> Option<TokenUsage>;
     /// Total reported charge. An explicit zero is present and an unreported charge is absent.
     fn provider_cost(&self) -> Option<&ProviderCost>;
-
-    /// Returns the reported cost, or fetches the charge for an identified fal or WaveSpeed generation.
-    /// fal uses `FAL_BILLING_KEY` in the provider's default 24-hour window. WaveSpeed uses
-    /// `WAVESPEED_BILLING_KEY` to look up settled billing records by prediction ID.
-    /// No matching charge yields `Ok(None)`. Credential, HTTP, and invalid billing responses
-    /// return errors. Each lookup leaves this response untouched.
-    fn fetch_provider_cost(
-        &self,
-    ) -> Pin<Box<dyn Future<Output = Result<Option<ProviderCost>, ModelError>> + Send + '_>> {
-        crate::registry::billing::fetch_default(self)
-    }
 }
 
 /// Internal HTTP completion hook for attaching a sanitized correlation ID.
@@ -148,7 +135,7 @@ macro_rules! generation_metadata {
 }
 
 generation_metadata!(crate::llm::LlmResponse, |r| Some(&r.provider));
-generation_metadata!(crate::embeddings::EmbedResponse, |r| Some(&r.provider));
+generation_metadata!(crate::embeddings::EmbeddingResponse, |r| Some(&r.provider));
 
 macro_rules! media_metadata {
     ($($ty:ty),+) => {$(
@@ -177,7 +164,7 @@ media_metadata!(
     crate::images::ImageResponse,
     crate::video::VideoResponse,
     crate::audio::generation::AudioResponse,
-    crate::audio::stt::SttResponse,
-    crate::audio::tts::TtsResponse,
+    crate::audio::transcription::TranscriptionResponse,
+    crate::audio::speech::SpeechResponse,
     crate::audio::voice_design::VoiceDesignResponse
 );

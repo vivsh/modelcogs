@@ -1,7 +1,7 @@
 use super::super::*;
 
-fn client(options: LlmOptions) -> OpenRouterClient {
-    OpenRouterClient {
+fn client(options: LlmOptions) -> ChatCompletionsClient {
+    ChatCompletionsClient {
         http: HttpClient::new(),
         api_key: "test".into(),
         base_url: "http://127.0.0.1:1".into(),
@@ -44,6 +44,7 @@ fn cap_reaches_payload() {
     let messages = [Message::user("x")];
     assert_eq!(
         build_payload(
+            &Provider::OpenRouter,
             "m",
             &LlmOptions::default().with_max_output_tokens(7),
             &messages,
@@ -52,9 +53,15 @@ fn cap_reaches_payload() {
         7
     );
     assert!(
-        build_payload("m", &LlmOptions::default(), &messages, false)
-            .get("max_tokens")
-            .is_none()
+        build_payload(
+            &Provider::OpenRouter,
+            "m",
+            &LlmOptions::default(),
+            &messages,
+            false
+        )
+        .get("max_tokens")
+        .is_none()
     );
 }
 
@@ -63,11 +70,11 @@ fn cap_reaches_payload() {
 async fn provider_count_is_explicitly_unsupported() {
     let c = client(LlmOptions::default());
     assert!(matches!(
-        c.count_tokens(&[Message::user("x")]).await,
+        c.count_tokens(&[Message::user("x")], &::http::HeaderMap::new()).await,
         Err(error) if error.kind() == crate::core::ErrorKind::UnsupportedCapability
     ));
     assert!(matches!(
-        c.count_content_tokens("x").await,
+        c.count_content_tokens("x", &::http::HeaderMap::new()).await,
         Err(error) if error.kind() == crate::core::ErrorKind::UnsupportedCapability
     ));
 }
@@ -78,7 +85,7 @@ async fn invalid_execution_cap_never_dispatches() {
     let mut c = client(LlmOptions::default());
     c.options.max_output_tokens = Some(0);
     assert!(matches!(
-        c.execute(&[Message::user("x")]).await,
+        c.execute(&[Message::user("x")], &::http::HeaderMap::new()).await,
         Err(error) if error.kind() == crate::core::ErrorKind::Validation
     ));
     assert!(matches!(
@@ -91,7 +98,7 @@ async fn invalid_execution_cap_never_dispatches() {
 #[test]
 fn limited_output_is_not_success() {
     let response = json!({"choices":[{"finish_reason":"length", "message":{"content":"PRIVATE-CONTENT-729{", "tool_calls":[{"function":{"arguments":"{"}}]}}]});
-    let error = map_response(response, true).unwrap_err();
+    let error = map_response(&Provider::OpenRouter, response, true).unwrap_err();
     assert!(error.kind() == crate::core::ErrorKind::OutputLimitReached);
     assert!(!format!("{error:?} {error}").contains("PRIVATE-CONTENT-729"));
 }
@@ -111,8 +118,8 @@ fn message_keys_never_enter_provider_payloads() {
         .collect();
     let options = LlmOptions::default();
     assert_eq!(
-        build_payload("model", &options, &messages, false),
-        build_payload("model", &options, &keyed, false)
+        build_payload(&Provider::OpenRouter, "model", &options, &messages, false),
+        build_payload(&Provider::OpenRouter, "model", &options, &keyed, false)
     );
 }
 

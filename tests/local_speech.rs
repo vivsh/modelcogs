@@ -4,7 +4,7 @@ use modelcogs::{
     ErrorKind, GenerationMetadata, Provider, Submission,
     audio::{
         speech::{SpeechOptions, SpeechRequest, SpeechResponse, SpeechSettings},
-        stt::{SttOptions, SttRequest, SttSettings},
+        transcription::{TranscriptionOptions, TranscriptionRequest, TranscriptionSettings},
         voice::Voice,
     },
     downloads::{Package, install},
@@ -24,7 +24,7 @@ async fn synthesize(
     language: &str,
     voice: Voice,
 ) -> SpeechResponse {
-    let request = SpeechRequest::new(text.into())
+    let request = SpeechRequest::new(text)
         .with_voice(voice)
         .with_settings(SpeechSettings::default().with_language(language));
     let Submission::Complete(result) = client.submit(&request).await.unwrap() else {
@@ -32,7 +32,13 @@ async fn synthesize(
     };
     assert_eq!(result.mime_type, "audio/wav");
     assert_eq!(result.provider(), Some(&Provider::Sherpa));
-    assert!(result.fetch_provider_cost().await.unwrap().is_none());
+    assert!(
+        modelcogs::registry::ProviderRegistry::with_builtin_transports()
+            .fetch_provider_cost(&result)
+            .await
+            .unwrap()
+            .is_none()
+    );
     assert_eq!(&result.data[..4], b"RIFF");
     assert_eq!(&result.data[8..12], b"WAVE");
     assert!(result.data.len() > 1000);
@@ -109,7 +115,7 @@ async fn real_kokoro_english_hindi_hinglish() {
 #[ignore = "requires separately downloaded Whisper and Supertonic weights"]
 async fn real_whisper_transcribes_after_thirty_seconds_and_hindi() {
     let root = model_root();
-    let whisper = SttOptions::default()
+    let whisper = TranscriptionOptions::default()
         .with_model_dir(install(Package::WhisperTurbo, &root).await.unwrap())
         .create(local_models::WHISPER_TURBO)
         .await
@@ -140,8 +146,11 @@ async fn real_whisper_transcribes_after_thirty_seconds_and_hindi() {
     let size = wav.len() as u32;
     wav[4..8].copy_from_slice(&(size - 8).to_le_bytes());
     wav[40..44].copy_from_slice(&(size - 44).to_le_bytes());
-    let request = SttRequest::new("audio/wav".into(), wav)
-        .with_settings(SttSettings::default().with_language("en"));
+    let request = TranscriptionRequest::new(modelcogs::audio::generation::AudioData::Bytes {
+        mime_type: "audio/wav".into(),
+        data: wav,
+    })
+    .with_settings(TranscriptionSettings::default().with_language("en"));
     let Submission::Complete(result) = whisper.submit(&request).await.unwrap() else {
         panic!("local recognition returned a remote receipt");
     };
@@ -170,15 +179,21 @@ async fn real_whisper_transcribes_after_thirty_seconds_and_hindi() {
         "{metadata}"
     );
     let hindi = synthesize(&speech, "आज मौसम बहुत अच्छा है।", "hi", voice.clone()).await;
-    let request = SttRequest::new("audio/wav".into(), hindi.data)
-        .with_settings(SttSettings::default().with_language("hi"));
+    let request = TranscriptionRequest::new(modelcogs::audio::generation::AudioData::Bytes {
+        mime_type: "audio/wav".into(),
+        data: hindi.data,
+    })
+    .with_settings(TranscriptionSettings::default().with_language("hi"));
     let Submission::Complete(result) = whisper.submit(&request).await.unwrap() else {
         panic!("expected complete transcription");
     };
     assert!(result.text.contains("मौसम"), "{result:?}");
     assert_eq!(result.raw_metadata.unwrap()["language"], "hi");
     let mixed = synthesize(&speech, "आज meeting के बाद घर चलेंगे।", "hi", voice).await;
-    let request = SttRequest::new("audio/wav".into(), mixed.data);
+    let request = TranscriptionRequest::new(modelcogs::audio::generation::AudioData::Bytes {
+        mime_type: "audio/wav".into(),
+        data: mixed.data,
+    });
     let Submission::Complete(result) = whisper.submit(&request).await.unwrap() else {
         panic!("expected complete transcription");
     };
@@ -211,7 +226,7 @@ async fn local_models_require_matching_verified_assets() {
         ));
     }
     assert!(
-        SttOptions::default()
+        TranscriptionOptions::default()
             .with_model_dir(directory.path())
             .create(local_models::WHISPER_TURBO)
             .await
@@ -229,10 +244,10 @@ async fn local_models_require_matching_verified_assets() {
 #[tokio::test]
 async fn built_in_local_factories_resolve_constants_without_a_catalogue() {
     use modelcogs::registry::ProviderRegistry;
-    let registry = ProviderRegistry::with_builtins();
+    let registry = ProviderRegistry::with_builtin_transports();
     for locator in [local_models::SUPERTONIC_3, local_models::KOKORO] {
         let error = registry
-            .speech(locator, SpeechOptions::default())
+            .speech_with(locator, SpeechOptions::default())
             .await
             .err()
             .expect("missing model directory accepted");
@@ -240,7 +255,7 @@ async fn built_in_local_factories_resolve_constants_without_a_catalogue() {
         assert!(error.to_string().contains("with_model_dir"));
     }
     let error = registry
-        .stt(local_models::WHISPER_TURBO, SttOptions::default())
+        .transcription_with(local_models::WHISPER_TURBO, TranscriptionOptions::default())
         .await
         .err()
         .expect("missing model directory accepted");

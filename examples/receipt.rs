@@ -8,10 +8,10 @@ async fn main() -> Result<(), ModelError> {
         .job("001")
         .finish()
         .build()?;
-    let client = mock.registry()?.image(url, Default::default()).await?;
-    let submission = client.submit(&ImageRequest::new("city".into())).await?;
+    let client = mock.registry()?.image_with(url, Default::default()).await?;
+    let submission = client.submit(&ImageRequest::new("city")).await?;
     if let Submission::Queued(receipt) = submission {
-        println!("Submitted {}", receipt.id);
+        println!("Submitted {}", receipt.id());
     }
     mock.verify()
 }

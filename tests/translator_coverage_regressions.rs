@@ -16,7 +16,7 @@ use modelcogs::{
 #[cfg(feature = "builtin-catalog")]
 use modelcogs::{
     GenerationMetadata,
-    audio::stt::{SttOptions, SttRequest, SttSettings},
+    audio::transcription::{TranscriptionOptions, TranscriptionRequest, TranscriptionSettings},
 };
 use serde_json::{Value, json};
 
@@ -79,9 +79,12 @@ async fn wavespeed_scribe_preserves_diarized_transcript_on_restart() {
     ]);
     for version in ["scribe-v2", "scribe-v3"] {
         let locator = route("wavespeed", &base, &format!("elevenlabs/{version}"));
-        let client = SttOptions::default().create(&locator).await.unwrap();
-        let request = SttRequest::from_audio(audio())
-            .with_settings(SttSettings::default().with_language("en"))
+        let client = TranscriptionOptions::default()
+            .create(&locator)
+            .await
+            .unwrap();
+        let request = TranscriptionRequest::new(audio())
+            .with_settings(TranscriptionSettings::default().with_language("en"))
             .with_provider_config(json!({"diarize":true}));
         assert_eq!(
             client
@@ -97,7 +100,10 @@ async fn wavespeed_scribe_preserves_diarized_transcript_on_restart() {
         let submitted = receipt(client.submit(&request).await.unwrap());
         let saved = serde_json::to_string(&submitted).unwrap();
         drop(client);
-        let restored = SttOptions::default().create(&locator).await.unwrap();
+        let restored = TranscriptionOptions::default()
+            .create(&locator)
+            .await
+            .unwrap();
         let receipt = serde_json::from_str(&saved).unwrap();
         if version == "scribe-v2" {
             assert_eq!(
@@ -165,25 +171,33 @@ async fn wavespeed_public_whisper_and_lyrics_result_shapes() {
         ),
     ] {
         let locator = route("wavespeed", &base, model);
-        let client = SttOptions::default().create(&locator).await.unwrap();
-        let request = SttRequest::from_audio(audio());
+        let client = TranscriptionOptions::default()
+            .create(&locator)
+            .await
+            .unwrap();
+        let request = TranscriptionRequest::new(audio());
         assert!(
             client
                 .validate(
                     &request
                         .clone()
-                        .with_settings(SttSettings::default().with_language("zz"))
+                        .with_settings(TranscriptionSettings::default().with_language("zz"))
                 )
                 .is_err()
         );
         let request = match code {
-            Some(code) => request.with_settings(SttSettings::default().with_language(code)),
+            Some(code) => {
+                request.with_settings(TranscriptionSettings::default().with_language(code))
+            }
             None => request,
         };
         let job = receipt(client.submit(&request).await.unwrap());
         let saved = serde_json::to_vec(&job).unwrap();
         drop(client);
-        let restored = SttOptions::default().create(&locator).await.unwrap();
+        let restored = TranscriptionOptions::default()
+            .create(&locator)
+            .await
+            .unwrap();
         let JobStatus::Succeeded(result) = restored
             .poll(&serde_json::from_slice(&saved).unwrap())
             .await
@@ -205,7 +219,7 @@ async fn wavespeed_public_whisper_and_lyrics_result_shapes() {
             );
             assert!(
                 restored
-                    .validate(&SttRequest::from_audio(AudioData::Url {
+                    .validate(&TranscriptionRequest::new(AudioData::Url {
                         url: "http://media.example/a.wav".into()
                     }))
                     .is_err()
@@ -213,7 +227,7 @@ async fn wavespeed_public_whisper_and_lyrics_result_shapes() {
         }
     }
     assert!(
-        SttOptions::default()
+        TranscriptionOptions::default()
             .create(&route(
                 "wavespeed",
                 &base,
@@ -259,7 +273,7 @@ async fn registered_fal_audio_file_and_inline_speech_results() {
         )
         .unwrap();
     let sound = registry
-        .sound(
+        .sound_with(
             &route("fal", &base, "fal-ai/deepfilternet3"),
             SoundOptions::default(),
         )
@@ -297,7 +311,7 @@ async fn registered_fal_audio_file_and_inline_speech_results() {
     );
     // The registered F5 mapping uses the same response decoder as other translated speech routes.
     let speech = registry
-        .speech(
+        .speech_with(
             &route("fal", &base, "fal-ai/f5-tts"),
             SpeechOptions::default(),
         )
@@ -305,10 +319,7 @@ async fn registered_fal_audio_file_and_inline_speech_results() {
         .unwrap();
     let JobStatus::Succeeded(output) = speech
         .poll(&receipt(
-            speech
-                .submit(&SpeechRequest::new("hello".into()))
-                .await
-                .unwrap(),
+            speech.submit(&SpeechRequest::new("hello")).await.unwrap(),
         ))
         .await
         .unwrap()
@@ -358,26 +369,26 @@ async fn fal_media_results_validate_every_inline_and_hosted_file() {
         )
         .unwrap();
     let image = registry
-        .image(
+        .image_with(
             &route("fal", &base, "blackforestlabs/flux-3.1/text-to-image"),
             ImageOptions::default(),
         )
         .await
         .unwrap();
-    let request = ImageRequest::new("a photo".into())
+    let request = ImageRequest::new("a photo")
         .with_settings(ImageSettings::default().with_format(ImageFormat::Jpeg))
         .with_provider_config(json!({"sync_mode":true}));
-    let output = image.generate_image(&request).await.unwrap();
+    let output = image.generate_and_wait(&request).await.unwrap();
     assert!(
         matches!(&output.images[0],ImageData::Base64{mime_type,data} if mime_type=="image/jpeg" && data=="/9j/")
     );
     for _ in 0..2 {
-        let err = image.generate_image(&request).await.unwrap_err();
+        let err = image.generate_and_wait(&request).await.unwrap_err();
         assert_eq!(err.kind(), ErrorKind::InvalidResponse);
         assert!(!format!("{err:?}").contains(KEY));
     }
     let video = registry
-        .video(
+        .video_with(
             &route("fal", &base, "fal-ai/film/video"),
             VideoOptions::default(),
         )
@@ -393,7 +404,14 @@ async fn fal_media_results_validate_every_inline_and_hosted_file() {
         },
     );
     let JobStatus::Succeeded(output) = video
-        .poll(&video.submit(&request).await.unwrap())
+        .poll(
+            &video
+                .submit(&request)
+                .await
+                .unwrap()
+                .into_receipt()
+                .unwrap(),
+        )
         .await
         .unwrap()
     else {
@@ -404,7 +422,14 @@ async fn fal_media_results_validate_every_inline_and_hosted_file() {
     );
     assert_eq!(
         video
-            .poll(&video.submit(&request).await.unwrap())
+            .poll(
+                &video
+                    .submit(&request)
+                    .await
+                    .unwrap()
+                    .into_receipt()
+                    .unwrap()
+            )
             .await
             .unwrap_err()
             .kind(),
@@ -447,20 +472,20 @@ async fn fal_hosted_media_checks_both_declared_mime_aliases() {
         .with_video_translator("fal:///fal-ai/fixture-video", VideoTranslator::generate())
         .unwrap();
     let image = registry
-        .image(
+        .image_with(
             &route("fal", &base, "fal-ai/fixture-image"),
             ImageOptions::default(),
         )
         .await
         .unwrap();
-    let request = ImageRequest::new("photo".into());
+    let request = ImageRequest::new("photo");
     for _ in 0..6 {
         assert_eq!(
-            image.generate_image(&request).await.unwrap_err().kind(),
+            image.generate_and_wait(&request).await.unwrap_err().kind(),
             ErrorKind::InvalidResponse
         );
     }
-    let output = image.generate_image(&request).await.unwrap();
+    let output = image.generate_and_wait(&request).await.unwrap();
     assert_eq!(output.images.len(), 3);
     assert!(
         output
@@ -469,15 +494,17 @@ async fn fal_hosted_media_checks_both_declared_mime_aliases() {
             .all(|image| matches!(image, ImageData::Url {url} if url == image_url))
     );
     let video = registry
-        .video(
+        .video_with(
             &route("fal", &base, "fal-ai/fixture-video"),
             VideoOptions::default(),
         )
         .await
         .unwrap();
     let job = video
-        .submit(&VideoRequest::new("video".into(), VideoInput::TextToVideo))
+        .submit(&VideoRequest::new("video", VideoInput::TextToVideo))
         .await
+        .unwrap()
+        .into_receipt()
         .unwrap();
     assert_eq!(
         video.poll(&job).await.unwrap_err().kind(),
@@ -520,15 +547,10 @@ async fn fal_audio_array_checks_every_singular_alias_on_poll() {
         .unwrap();
     let locator = route("fal", &base, "fal-ai/fixture-sound");
     let sound = registry
-        .sound(&locator, SoundOptions::default())
+        .sound_with(&locator, SoundOptions::default())
         .await
         .unwrap();
-    let job = receipt(
-        sound
-            .submit(&SoundRequest::new("sound".into()))
-            .await
-            .unwrap(),
-    );
+    let job = receipt(sound.submit(&SoundRequest::new("sound")).await.unwrap());
     for alias in ["audio_file", "audio_url"] {
         let error = sound.poll(&job).await.unwrap_err();
         assert_eq!(error.kind(), ErrorKind::InvalidResponse);
@@ -541,7 +563,7 @@ async fn fal_audio_array_checks_every_singular_alias_on_poll() {
     let saved = serde_json::to_vec(&job).unwrap();
     drop(sound);
     let sound = registry
-        .sound(&locator, SoundOptions::default())
+        .sound_with(&locator, SoundOptions::default())
         .await
         .unwrap();
     let JobStatus::Succeeded(output) = sound
@@ -576,15 +598,15 @@ async fn openrouter_reusable_image_preset_maps_documented_output_format() {
         )
         .unwrap();
     let client = registry
-        .image(
+        .image_with(
             &route("openrouter", &base, "black-forest-labs/flux-3-1-image"),
             ImageOptions::default(),
         )
         .await
         .unwrap();
     let response = client
-        .generate_image(
-            &ImageRequest::new("A photo".into())
+        .generate_and_wait(
+            &ImageRequest::new("A photo")
                 .with_settings(ImageSettings::default().with_format(ImageFormat::Jpeg)),
         )
         .await
@@ -613,14 +635,14 @@ async fn openrouter_single_purpose_edit_omits_unsupported_task() {
         )
         .unwrap();
     let client = registry
-        .video(
+        .video_with(
             &route("openrouter", &base, "runway/aleph-2"),
             VideoOptions::default(),
         )
         .await
         .unwrap();
     let request = VideoRequest::new(
-        "Change the scene to winter".into(),
+        "Change the scene to winter",
         VideoInput::VideoToVideo {
             video: VideoData::Url {
                 url: "https://media.example/source.mp4".into(),
@@ -660,10 +682,10 @@ async fn wavespeed_minimax_voice_id_survives_restart_and_is_usable_for_speech() 
     let locator = route("wavespeed", &base, "minimax/voice-clone");
     let client = VoiceCloneOptions::default().create(&locator).await.unwrap();
     let request = VoiceCloneRequest::new(vec![VoiceSample::new(audio())])
-        .with_name("Narrator-123".into())
+        .with_name("Narrator-123")
         .with_settings(VoiceCloneSettings::default().with_noise_reduction(true))
-        .with_webhook_url("https://app.example/callback".into());
-    let invalid = request.clone().with_name("invalid".into());
+        .with_webhook_url("https://app.example/callback");
+    let invalid = request.clone().with_name("invalid");
     assert!(client.validate(&invalid).is_err());
     assert!(
         client
@@ -683,23 +705,21 @@ async fn wavespeed_minimax_voice_id_survives_restart_and_is_usable_for_speech() 
             .unwrap(),
     );
     assert!(
-        matches!(&job.operation,JobOperation::VoiceClone { voice_id:Some(id),transcript:None } if id=="Narrator-123")
+        matches!(&job.operation(),JobOperation::VoiceClone { voice_id:Some(id),transcript:None } if id=="Narrator-123")
     );
     let saved = serde_json::to_value(&job).unwrap();
     assert_eq!(
         saved["operation"],
-        json!({"voice_clone":{"transcript":null,"voice_id":"Narrator-123"}})
+        json!({"kind":"voice_clone","voice_id":"Narrator-123"})
     );
-    let prior = json!({"voice_clone":{"transcript":"reference"}});
+    let prior = json!({"kind":"voice_clone","transcript":"reference"});
     let restored_prior: JobOperation = serde_json::from_value(prior.clone()).unwrap();
     assert_eq!(serde_json::to_value(restored_prior).unwrap(), prior);
     drop(client);
     let restored = VoiceCloneOptions::default().create(&locator).await.unwrap();
-    let mut missing: JobReceipt = serde_json::from_value(saved.clone()).unwrap();
-    missing.operation = JobOperation::VoiceClone {
-        transcript: None,
-        voice_id: None,
-    };
+    let mut missing = saved.clone();
+    missing["operation"] = json!({"kind":"voice_clone"});
+    let missing: JobReceipt = serde_json::from_value(missing).unwrap();
     assert!(restored.poll(&missing).await.is_err());
     let job: JobReceipt = serde_json::from_value(saved).unwrap();
     assert!(matches!(
@@ -719,7 +739,7 @@ async fn wavespeed_minimax_voice_id_survives_restart_and_is_usable_for_speech() 
         .await
         .unwrap();
     let _ = speech
-        .submit(&SpeechRequest::new("Hello".into()).with_voice(voice.clone()))
+        .submit(&SpeechRequest::new("Hello").with_voice(voice.clone()))
         .await
         .unwrap();
     let unrelated = SpeechOptions::default()

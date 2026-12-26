@@ -1,14 +1,14 @@
 //! Decodes Gemini PCM or complete WAV without mislabelling headerless audio.
 use super::media;
 use crate::ModelError;
-use crate::audio::tts::TtsResponse;
+use crate::audio::speech::SpeechResponse;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::Value;
 
 const PCM_MIME: &str = "audio/L16;codec=pcm;rate=24000";
 
 /// Decodes all audio parts from one completed candidate, checking MIME agreement and PCM alignment.
-pub(super) fn decode(raw: Value, pcm: bool) -> Result<TtsResponse, ModelError> {
+pub(super) fn decode(raw: Value, pcm: bool) -> Result<SpeechResponse, ModelError> {
     let mut data = Vec::new();
     let mut format = None;
     let mut count = 0;
@@ -48,7 +48,7 @@ pub(super) fn decode(raw: Value, pcm: bool) -> Result<TtsResponse, ModelError> {
     }
     let (mime_type, data) = output(data, format, pcm, &raw)?;
     let mut output =
-        TtsResponse::new(mime_type.into(), data).with_provider(crate::Provider::Gemini);
+        SpeechResponse::new(mime_type.into(), data).with_provider(crate::Provider::Gemini);
     output.provider_model = raw["modelVersion"].as_str().map(str::to_owned);
     output.usage = media::token_usage(&raw)?;
     Ok(output.with_raw_metadata(raw))

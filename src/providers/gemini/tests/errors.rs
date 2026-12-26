@@ -1,6 +1,6 @@
 use super::super::errors::normalize;
 use crate::core::ErrorKind;
-use crate::embeddings::{EmbedRequest, EmbeddingOptions};
+use crate::embeddings::{EmbeddingOptions, EmbeddingRequest};
 use gemini_rust::client::Error;
 
 /// SDK HTTP envelopes retain available status, codes and bytes without exposing body contents.
@@ -81,11 +81,14 @@ async fn sdk_dispatch_keeps_failure_without_extra_requests() {
                 url.base_url = Some(base);
                 new_embedding_client(&url, EmbeddingOptions::default()).unwrap()
             }
-            .embed(&EmbedRequest::new("hello"))
+            .embed(&EmbeddingRequest::new("hello"))
             .await
             .unwrap_err()
         } else {
-            client.execute(&[Message::user("hello")]).await.unwrap_err()
+            client
+                .execute(&[Message::user("hello")], &::http::HeaderMap::new())
+                .await
+                .unwrap_err()
         };
         assert_eq!(error.kind(), ErrorKind::Http);
         assert_eq!(error.http_status(), Some(422));

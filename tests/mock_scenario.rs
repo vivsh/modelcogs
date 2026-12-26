@@ -10,12 +10,12 @@ use modelcogs::{
         music::{MusicOptions, MusicRequest},
         sound::{SoundOptions, SoundRequest},
         speech::{SpeechOptions, SpeechRequest, SpeechResponse},
-        stt::{SttOptions, SttRequest, SttResponse},
+        transcription::{TranscriptionOptions, TranscriptionRequest, TranscriptionResponse},
         voice::{Voice, VoiceSample},
         voice_clone::{VoiceCloneOptions, VoiceCloneRequest},
         voice_design::{VoiceDesignOptions, VoiceDesignRequest, VoiceDesignResponse, VoicePreview},
     },
-    embeddings::{EmbedRequest, EmbedResponse, EmbeddingOptions},
+    embeddings::{EmbeddingOptions, EmbeddingRequest, EmbeddingResponse},
     images::{ImageData, ImageOptions, ImageRequest, ImageResponse},
     llm::{
         LlmEvent, LlmOptions, LlmOutput, LlmResponse, Message, Role, TokenCount, TokenCountSource,
@@ -31,10 +31,10 @@ const SPEECH: &str = "elevenlabs:///mock/speech";
 const MUSIC: &str = "fal:///mock/music";
 
 fn text_response(text: &str) -> LlmResponse {
-    LlmResponse::new(Provider::OpenRouter, LlmOutput::Output(text.into()))
+    LlmResponse::new(Provider::OpenRouter, LlmOutput::Text(text.into()))
 }
 fn messages(text: &str) -> Vec<Message> {
-    vec![Message::new(Role::User, text.into())]
+    vec![Message::new(Role::User, text)]
 }
 fn image() -> ImageResponse {
     ImageResponse::new(vec![ImageData::Url {
@@ -57,7 +57,7 @@ fn audio() -> AudioResponse {
     })
 }
 fn speech_request() -> SpeechRequest {
-    SpeechRequest::new("नमस्ते".into())
+    SpeechRequest::new("नमस्ते")
 }
 fn temporary() -> ModelError {
     ModelError::new(ErrorKind::Transport, "offline scripted failure")
@@ -96,21 +96,21 @@ async fn workflow_uses_concurrent_branches_and_restores_receipts_before_billing(
         .build()
         .unwrap();
     let registry = mock.registry().unwrap();
-    let llm = registry.llm(LLM, LlmOptions::default()).await.unwrap();
+    let llm = registry.llm_with(LLM, LlmOptions::default()).await.unwrap();
     assert!(matches!(
         llm.execute(&messages("outline")).await.unwrap().output,
-        LlmOutput::Output(_)
+        LlmOutput::Text(_)
     ));
     let images = registry
-        .image(IMAGE, ImageOptions::default())
+        .image_with(IMAGE, ImageOptions::default())
         .await
         .unwrap();
     let narration = registry
-        .speech(SPEECH, SpeechOptions::default())
+        .speech_with(SPEECH, SpeechOptions::default())
         .await
         .unwrap();
     let music = registry
-        .music(MUSIC, MusicOptions::default())
+        .music_with(MUSIC, MusicOptions::default())
         .await
         .unwrap();
     // A barrier ensures both branch heads have been invoked before either branch continues.
@@ -118,7 +118,7 @@ async fn workflow_uses_concurrent_branches_and_restores_receipts_before_billing(
     tokio::join!(
         async {
             let Submission::Queued(job) = images
-                .submit(&ImageRequest::new("character".into()))
+                .submit(&ImageRequest::new("character"))
                 .await
                 .unwrap()
             else {
@@ -141,25 +141,27 @@ async fn workflow_uses_concurrent_branches_and_restores_receipts_before_billing(
             ));
             barrier.wait().await;
             assert!(matches!(
-                music
-                    .submit(&MusicRequest::new("score".into()))
-                    .await
-                    .unwrap(),
+                music.submit(&MusicRequest::new("score")).await.unwrap(),
                 Submission::Complete(_)
             ));
         }
     );
     let client = registry
-        .video(VIDEO, VideoOptions::default())
+        .video_with(VIDEO, VideoOptions::default())
         .await
         .unwrap();
-    let receipt = client.submit(&VideoRequest::default()).await.unwrap();
+    let receipt = client
+        .submit(&VideoRequest::new("", VideoInput::TextToVideo))
+        .await
+        .unwrap()
+        .into_receipt()
+        .expect("video is queued");
     let saved = serde_json::to_vec(&receipt).unwrap();
     drop(client);
     drop(registry);
     let registry = mock.registry().unwrap();
     let client = registry
-        .video(VIDEO, VideoOptions::default())
+        .video_with(VIDEO, VideoOptions::default())
         .await
         .unwrap();
     let receipt: JobReceipt = serde_json::from_slice(&saved).unwrap();
@@ -210,11 +212,19 @@ async fn unexpected_calls_are_reported_even_if_caller_catches_the_error() {
         .unwrap();
     let registry = mock.registry().unwrap();
     let client = registry
-        .video(VIDEO, VideoOptions::default())
+        .video_with(VIDEO, VideoOptions::default())
         .await
         .unwrap();
-    let receipt = client.submit(&VideoRequest::default()).await.unwrap();
-    let error = client.submit(&VideoRequest::default()).await.unwrap_err();
+    let receipt = client
+        .submit(&VideoRequest::new("", VideoInput::TextToVideo))
+        .await
+        .unwrap()
+        .into_receipt()
+        .expect("video is queued");
+    let error = client
+        .submit(&VideoRequest::new("", VideoInput::TextToVideo))
+        .await
+        .unwrap_err();
     assert!(error.to_string().contains("unexpected"));
     assert!(matches!(
         client.poll(&receipt).await.unwrap(),
@@ -243,24 +253,24 @@ async fn ambiguous_group_and_wrong_model_fail_without_consuming_steps() {
         .unwrap();
     let registry = mock.registry().unwrap();
     let wrong = registry
-        .video("fal:///unexpected", VideoOptions::default())
+        .video_with("fal:///unexpected", VideoOptions::default())
         .await
         .unwrap();
     assert!(
         wrong
-            .submit(&VideoRequest::default())
+            .submit(&VideoRequest::new("", VideoInput::TextToVideo))
             .await
             .unwrap_err()
             .to_string()
             .contains("unexpected")
     );
     let client = registry
-        .video(VIDEO, VideoOptions::default())
+        .video_with(VIDEO, VideoOptions::default())
         .await
         .unwrap();
     assert!(
         client
-            .submit(&VideoRequest::default())
+            .submit(&VideoRequest::new("", VideoInput::TextToVideo))
             .await
             .unwrap_err()
             .to_string()
@@ -280,7 +290,7 @@ async fn ambiguous_group_and_wrong_model_fail_without_consuming_steps() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn concurrent_same_model_predicates_and_atomic_consumption() {
-    let request = |prompt: &str| VideoRequest::new(prompt.into(), VideoInput::TextToVideo);
+    let request = |prompt: &str| VideoRequest::new(prompt, VideoInput::TextToVideo);
     let mock = ModelMock::builder()
         .unordered(|s| {
             s.video(VIDEO)
@@ -296,17 +306,17 @@ async fn concurrent_same_model_predicates_and_atomic_consumption() {
         .unwrap();
     let registry = mock.registry().unwrap();
     let first = registry
-        .video(VIDEO, VideoOptions::default())
+        .video_with(VIDEO, VideoOptions::default())
         .await
         .unwrap();
     let second = registry
-        .video(VIDEO, VideoOptions::default())
+        .video_with(VIDEO, VideoOptions::default())
         .await
         .unwrap();
     let a = tokio::spawn(async move { first.submit(&request("first")).await.unwrap() });
     let b = tokio::spawn(async move { second.submit(&request("second")).await.unwrap() });
-    assert_eq!(a.await.unwrap().id, "one");
-    assert_eq!(b.await.unwrap().id, "two");
+    assert_eq!(a.await.unwrap().into_receipt().unwrap().id(), "one");
+    assert_eq!(b.await.unwrap().into_receipt().unwrap().id(), "two");
     mock.verify().unwrap();
 
     // Two contending submissions cannot consume a single paid acknowledgement twice.
@@ -318,15 +328,21 @@ async fn concurrent_same_model_predicates_and_atomic_consumption() {
         .unwrap();
     let registry = once.registry().unwrap();
     let a = registry
-        .video(VIDEO, VideoOptions::default())
+        .video_with(VIDEO, VideoOptions::default())
         .await
         .unwrap();
     let b = registry
-        .video(VIDEO, VideoOptions::default())
+        .video_with(VIDEO, VideoOptions::default())
         .await
         .unwrap();
-    let a = tokio::spawn(async move { a.submit(&VideoRequest::default()).await });
-    let b = tokio::spawn(async move { b.submit(&VideoRequest::default()).await });
+    let a = tokio::spawn(async move {
+        a.submit(&VideoRequest::new("", VideoInput::TextToVideo))
+            .await
+    });
+    let b = tokio::spawn(async move {
+        b.submit(&VideoRequest::new("", VideoInput::TextToVideo))
+            .await
+    });
     assert_ne!(a.await.unwrap().is_ok(), b.await.unwrap().is_ok());
     assert_eq!(
         once.calls()
@@ -349,7 +365,7 @@ async fn stream_tokens_and_explicit_cancellation_are_scripted() {
         .llm(LLM)
         .count_tokens(count)
         .llm(LLM)
-        .execute_stream(
+        .stream(
             ScriptedStream::new([
                 Ok(LlmEvent::TextDelta {
                     text: "hello".into(),
@@ -361,14 +377,14 @@ async fn stream_tokens_and_explicit_cancellation_are_scripted() {
             .unwrap(),
         )
         .llm(LLM)
-        .execute_stream(
+        .stream(
             ScriptedStream::cancelled([LlmEvent::TextDelta {
                 text: "partial".into(),
             }])
             .unwrap(),
         )
         .llm(LLM)
-        .execute_stream(
+        .stream(
             ScriptedStream::new([
                 Ok(LlmEvent::TextDelta {
                     text: "another partial".into(),
@@ -380,10 +396,10 @@ async fn stream_tokens_and_explicit_cancellation_are_scripted() {
         .build()
         .unwrap();
     let registry = mock.registry().unwrap();
-    let client = registry.llm(LLM, LlmOptions::default()).await.unwrap();
+    let client = registry.llm_with(LLM, LlmOptions::default()).await.unwrap();
     let req = messages("story");
     assert_eq!(client.count_tokens(&req).await.unwrap().input_tokens, 7);
-    let mut stream = client.execute_stream(&req).await.unwrap();
+    let mut stream = client.stream(&req).await.unwrap();
     assert!(matches!(
         stream.next().await.unwrap().unwrap(),
         LlmEvent::TextDelta { .. }
@@ -395,10 +411,10 @@ async fn stream_tokens_and_explicit_cancellation_are_scripted() {
     ));
     assert!(stream.next().await.is_none());
     drop(stream);
-    let mut stream = client.execute_stream(&req).await.unwrap();
+    let mut stream = client.stream(&req).await.unwrap();
     assert!(stream.next().await.unwrap().is_ok());
     drop(stream);
-    let mut stream = client.execute_stream(&req).await.unwrap();
+    let mut stream = client.stream(&req).await.unwrap();
     assert!(stream.next().await.unwrap().is_ok());
     assert!(stream.next().await.unwrap().is_err());
     assert!(stream.next().await.is_none());
@@ -409,7 +425,7 @@ async fn stream_tokens_and_explicit_cancellation_are_scripted() {
 async fn dropped_uncancelled_stream_is_a_violation() {
     let mock = ModelMock::builder()
         .llm(LLM)
-        .execute_stream(
+        .stream(
             ScriptedStream::new([
                 Ok(LlmEvent::TextDelta { text: "a".into() }),
                 Ok(LlmEvent::Completed {
@@ -421,8 +437,8 @@ async fn dropped_uncancelled_stream_is_a_violation() {
         .build()
         .unwrap();
     let registry = mock.registry().unwrap();
-    let client = registry.llm(LLM, LlmOptions::default()).await.unwrap();
-    let mut stream = client.execute_stream(&[]).await.unwrap();
+    let client = registry.llm_with(LLM, LlmOptions::default()).await.unwrap();
+    let mut stream = client.stream(&[]).await.unwrap();
     stream.next().await.unwrap().unwrap();
     drop(stream);
     assert!(mock.verify().unwrap_err().to_string().contains("cancelled"));
@@ -432,19 +448,21 @@ async fn dropped_uncancelled_stream_is_a_violation() {
 async fn other_capabilities_webhooks_validation_and_headers() {
     // Recorded voice fixtures use the saved request representation.
     let sample: VoiceSample = serde_json::from_value(serde_json::json!({
-        "mime_type": "audio/wav",
-        "data": [1, 2],
+        "audio": {"type":"bytes","mime_type":"audio/wav","data":[1,2]},
         "transcript": null
     }))
     .unwrap();
-    let preview = VoicePreview::new(sample.clone(), "mock/voice".into());
+    let preview = VoicePreview::new(sample.clone(), "mock/voice");
     let mock = ModelMock::builder()
         .embeddings("openai:///mock/embed")
-        .embed(EmbedResponse::new(Provider::OpenAi, vec![vec![0.1, 0.2]]))
+        .embed(EmbeddingResponse::new(
+            Provider::OpenAi,
+            vec![vec![0.1, 0.2]],
+        ))
         .sound("fal:///mock/sound")
         .submit(audio())
-        .stt("fal:///mock/stt")
-        .submit(SttResponse::new("hello".into()))
+        .transcription("fal:///mock/stt")
+        .submit(TranscriptionResponse::new("hello"))
         .voice_design("fal:///mock/design")
         .submit(VoiceDesignResponse::new(vec![preview.clone()]))
         .voice_design("fal:///mock/design")
@@ -459,7 +477,7 @@ async fn other_capabilities_webhooks_validation_and_headers() {
             Reply::ok("job".to_owned()).matching("callback", |body: &[u8]| body == b"fixture"),
         )
         .image(IMAGE)
-        .generate_image(image())
+        .generate_and_wait(image())
         .video(VIDEO)
         .validate_with(|request| {
             if request.settings().duration_seconds() == Some(8) {
@@ -483,12 +501,12 @@ async fn other_capabilities_webhooks_validation_and_headers() {
         .unwrap();
     let registry = mock.registry().unwrap();
     let embedding = registry
-        .embeddings("openai:///mock/embed", EmbeddingOptions::default())
+        .embeddings_with("openai:///mock/embed", EmbeddingOptions::default())
         .await
         .unwrap();
     assert_eq!(
         embedding
-            .embed(&EmbedRequest::new("text"))
+            .embed(&EmbeddingRequest::new("text"))
             .await
             .unwrap()
             .embeddings
@@ -496,33 +514,35 @@ async fn other_capabilities_webhooks_validation_and_headers() {
         1
     );
     let sound = registry
-        .sound("fal:///mock/sound", SoundOptions::default())
+        .sound_with("fal:///mock/sound", SoundOptions::default())
         .await
         .unwrap();
     assert!(matches!(
-        sound
-            .submit(&SoundRequest::new("wind".into()))
-            .await
-            .unwrap(),
+        sound.submit(&SoundRequest::new("wind")).await.unwrap(),
         Submission::Complete(_)
     ));
     let stt = registry
-        .stt("fal:///mock/stt", SttOptions::default())
+        .transcription_with("fal:///mock/stt", TranscriptionOptions::default())
         .await
         .unwrap();
     assert!(matches!(
-        stt.submit(&SttRequest::new("audio/wav".into(), vec![1]))
-            .await
-            .unwrap(),
+        stt.submit(&TranscriptionRequest::new(
+            modelcogs::audio::generation::AudioData::Bytes {
+                mime_type: "audio/wav".into(),
+                data: vec![1]
+            }
+        ))
+        .await
+        .unwrap(),
         Submission::Complete(_)
     ));
     let design = registry
-        .voice_design("fal:///mock/design", VoiceDesignOptions::default())
+        .voice_design_with("fal:///mock/design", VoiceDesignOptions::default())
         .await
         .unwrap();
     assert!(matches!(
         design
-            .submit(&VoiceDesignRequest::new("narrator".into(), "hello".into()))
+            .submit(&VoiceDesignRequest::new("narrator", "hello"))
             .await
             .unwrap(),
         Submission::Complete(_)
@@ -535,7 +555,7 @@ async fn other_capabilities_webhooks_validation_and_headers() {
         Voice::id("mock/voice", "narrator")
     );
     let clone = registry
-        .voice_clone("fal:///mock/clone", VoiceCloneOptions::default())
+        .voice_clone_with("fal:///mock/clone", VoiceCloneOptions::default())
         .await
         .unwrap();
     assert!(matches!(
@@ -553,12 +573,12 @@ async fn other_capabilities_webhooks_validation_and_headers() {
         "job"
     );
     let images = registry
-        .image(IMAGE, ImageOptions::default())
+        .image_with(IMAGE, ImageOptions::default())
         .await
         .unwrap();
     assert_eq!(
         images
-            .generate_image(&ImageRequest::new("x".into()))
+            .generate_and_wait(&ImageRequest::new("x"))
             .await
             .unwrap()
             .images
@@ -566,12 +586,16 @@ async fn other_capabilities_webhooks_validation_and_headers() {
         1
     );
     let video = registry
-        .video(VIDEO, VideoOptions::default())
+        .video_with(VIDEO, VideoOptions::default())
         .await
         .unwrap();
-    assert!(video.validate(&VideoRequest::default()).is_err());
-    let request =
-        VideoRequest::default().with_settings(VideoSettings::default().with_duration_seconds(8));
+    assert!(
+        video
+            .validate(&VideoRequest::new("", VideoInput::TextToVideo))
+            .is_err()
+    );
+    let request = VideoRequest::new("", VideoInput::TextToVideo)
+        .with_settings(VideoSettings::default().with_duration_seconds(8));
     video.validate(&request).unwrap();
     assert_eq!(
         video
@@ -580,7 +604,9 @@ async fn other_capabilities_webhooks_validation_and_headers() {
             .submit(&request)
             .await
             .unwrap()
-            .id,
+            .into_receipt()
+            .unwrap()
+            .id(),
         "job"
     );
     mock.verify().unwrap();
@@ -619,22 +645,23 @@ async fn queued_image_retains_count_across_restore_and_wrong_receipt_is_rejected
         .unwrap();
     let registry = mock.registry().unwrap();
     let client = registry
-        .image(IMAGE, ImageOptions::default())
+        .image_with(IMAGE, ImageOptions::default())
         .await
         .unwrap();
-    let request = ImageRequest::new("character".into())
+    let request = ImageRequest::new("character")
         .with_settings(modelcogs::images::ImageSettings::default().with_count(2));
     let Submission::Queued(receipt) = client.submit(&request).await.unwrap() else {
         panic!("missing image receipt")
     };
     assert!(matches!(
-        receipt.operation,
+        receipt.operation(),
         modelcogs::JobOperation::Image { count: Some(2), .. }
     ));
     let saved = serde_json::to_vec(&receipt).unwrap();
     let restored: JobReceipt = serde_json::from_slice(&saved).unwrap();
-    let mut wrong = restored.clone();
-    wrong.provider_model = "different/model".into();
+    let mut wrong = serde_json::to_value(&restored).unwrap();
+    wrong["provider_model"] = "different/model".into();
+    let wrong: JobReceipt = serde_json::from_value(wrong).unwrap();
     assert!(client.poll(&wrong).await.is_err());
     // Scripted output contains only one image, so the real image client rejects count mismatch.
     assert!(client.poll(&restored).await.is_err());
@@ -690,7 +717,7 @@ async fn registry_vision_fixture_does_not_load_weights() {
         .unwrap();
     let registry = mock.registry().unwrap();
     let client = registry
-        .face_detection("onnx:///yunet", FaceDetectionOptions::default())
+        .face_detection_with("onnx:///yunet", FaceDetectionOptions::default())
         .await
         .unwrap();
     let faces = client
@@ -733,7 +760,7 @@ async fn registry_scripts_object_detection_with_decoded_pixels() {
     let detector = mock
         .registry()
         .unwrap()
-        .object_detection(YOLOX_NANO, ObjectDetectionOptions::default())
+        .object_detection_with(YOLOX_NANO, ObjectDetectionOptions::default())
         .await
         .unwrap();
     let detected = detector

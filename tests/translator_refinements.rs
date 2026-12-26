@@ -7,7 +7,9 @@ use modelcogs::audio::{
     music::{MusicDuration, MusicOptions, MusicRequest, MusicSettings, MusicTranslator},
     sound::{SoundOptions, SoundRequest, SoundSettings, SoundTranslator},
     speech::{SpeechInput, SpeechOptions, SpeechRequest, SpeechSettings, SpeechTranslator},
-    stt::{SttOptions, SttRequest, SttSettings, SttTranslator},
+    transcription::{
+        TranscriptionOptions, TranscriptionRequest, TranscriptionSettings, TranscriptionTranslator,
+    },
     voice::{Voice, VoiceData, VoiceSample},
 };
 use modelcogs::images::{
@@ -76,38 +78,38 @@ fn resolution_tiers_share_geometry_without_approximating_dimensions() {
         .with_exact_size("canvas_size", SizeEncoding::Array)
         .with_resolution_tiers(FieldPath::nested(["output", "tier"]), ["0.5K", "2K", "4K"]);
     let mapping = ImageTranslator::generate().with_canvas(geometry.clone());
-    let request = ImageRequest::new("A bird".into()).with_settings(
-        ImageSettings::default()
-            .with_canvas(Canvas::aspect_ratio(8, 6))
-            .with_resolution(ResolutionTier::new("2k").unwrap()),
-    );
+    let request = ImageRequest::new("A bird").with_settings(ImageSettings::default().with_canvas(
+        Canvas::AspectRatio {
+            width: 8,
+            height: 6,
+            tier: Some(ResolutionTier::new("2k").unwrap()),
+        },
+    ));
     assert_eq!(
         map(&mapping, &ImagePlan::Complete(&request)).unwrap(),
         json!({"prompt":"A bird","aspect_ratio":"4:3","output":{"tier":"2K"}})
     );
     let serialized = serde_json::to_value(&request).unwrap();
-    assert_eq!(serialized["settings"]["resolution"], "2k");
+    assert_eq!(serialized["settings"]["canvas"]["value"]["tier"], "2k");
     let restored: ImageRequest = serde_json::from_value(serialized).unwrap();
-    assert_eq!(restored.settings().resolution().unwrap().as_str(), "2k");
-    let old = json!({"canvas":{"type":"exact","width":640,"height":480}});
+    assert_eq!(restored.settings().canvas(), request.settings().canvas());
+    let old = json!({"canvas":{"type":"exact","value":{"width":640,"height":480}}});
     let settings: ImageSettings = serde_json::from_value(old.clone()).unwrap();
     assert_eq!(serde_json::to_value(&settings).unwrap(), old);
-    let exact = ImageRequest::new("A bird".into()).with_settings(settings.clone());
+    let exact = ImageRequest::new("A bird").with_settings(settings.clone());
     assert_eq!(
         map(&mapping, &ImagePlan::Complete(&exact)).unwrap()["canvas_size"],
         json!([640, 480])
     );
     let conflict = exact
         .clone()
-        .with_settings(settings.with_resolution(ResolutionTier::new("2K").unwrap()));
+        .with_settings(settings.with_canvas(Canvas::Tier(ResolutionTier::new("2K").unwrap())));
     assert_eq!(
-        map(&mapping, &ImagePlan::Complete(&conflict))
-            .unwrap_err()
-            .kind(),
-        ErrorKind::Validation
+        map(&mapping, &ImagePlan::Complete(&conflict)).unwrap(),
+        json!({"prompt":"A bird","output":{"tier":"2K"}})
     );
     let unknown = request.clone().with_settings(
-        ImageSettings::default().with_resolution(ResolutionTier::new("512").unwrap()),
+        ImageSettings::default().with_canvas(Canvas::Tier(ResolutionTier::new("512").unwrap())),
     );
     assert_eq!(
         map(&mapping, &ImagePlan::Complete(&unknown))
@@ -131,7 +133,7 @@ fn resolution_tiers_share_geometry_without_approximating_dimensions() {
     let duplicate = ImageTranslator::generate()
         .with_canvas(CanvasMapping::default().with_resolution_tiers("resolution", ["2K", "2k"]));
     let tier_only = request.clone().with_settings(
-        ImageSettings::default().with_resolution(ResolutionTier::new("2K").unwrap()),
+        ImageSettings::default().with_canvas(Canvas::Tier(ResolutionTier::new("2K").unwrap())),
     );
     assert_eq!(
         map(&duplicate, &ImagePlan::Complete(&tier_only))
@@ -141,10 +143,12 @@ fn resolution_tiers_share_geometry_without_approximating_dimensions() {
     );
     assert!(ResolutionTier::new(" ").is_err());
     assert!(serde_json::from_value::<ResolutionTier>(json!("\n1080p")).is_err());
-    let video = VideoRequest::new("A bird".into(), VideoInput::TextToVideo).with_settings(
-        VideoSettings::default()
-            .with_resolution(ResolutionTier::new("4k").unwrap())
-            .with_canvas(Canvas::aspect_ratio(16, 9)),
+    let video = VideoRequest::new("A bird", VideoInput::TextToVideo).with_settings(
+        VideoSettings::default().with_canvas(Canvas::AspectRatio {
+            width: 16,
+            height: 9,
+            tier: Some(ResolutionTier::new("4k").unwrap()),
+        }),
     );
     assert_eq!(
         map(&VideoTranslator::generate().with_canvas(geometry), &video).unwrap()["output"]["tier"],
@@ -166,7 +170,7 @@ fn resolution_tiers_share_geometry_without_approximating_dimensions() {
 
 #[test]
 fn typed_geometry_rejects_alternative_native_dimensions() {
-    let exact = ImageRequest::new("image".into())
+    let exact = ImageRequest::new("image")
         .with_settings(ImageSettings::default().with_canvas(Canvas::exact(1920, 1080)));
     let mut fields = InputFields::new(Some(&json!({"aspect_ratio":"9:16"})), None).unwrap();
     let error = ImageTranslator::openrouter()
@@ -175,7 +179,7 @@ fn typed_geometry_rejects_alternative_native_dimensions() {
     assert_eq!(error.kind(), ErrorKind::Validation);
     assert!(error.message().contains("native aspect ratio"));
 
-    let ratio = VideoRequest::new("video".into(), VideoInput::TextToVideo)
+    let ratio = VideoRequest::new("video", VideoInput::TextToVideo)
         .with_settings(VideoSettings::default().with_canvas(Canvas::aspect_ratio(16, 9)));
     let mut fields = InputFields::new(None, Some(&json!({"size":"1080x1920"}))).unwrap();
     let error = VideoTranslator::openrouter()
@@ -213,7 +217,7 @@ fn typed_geometry_rejects_alternative_native_dimensions() {
         json!({"prompt":"video","ratio":"wide","tier":"2K"})
     );
     let tier = ratio.with_settings(
-        VideoSettings::default().with_resolution(ResolutionTier::new("2K").unwrap()),
+        VideoSettings::default().with_canvas(Canvas::Tier(ResolutionTier::new("2K").unwrap())),
     );
     let mut fields = InputFields::new(Some(&json!({"ratio":"wide"})), None).unwrap();
     translator.translate("fixture", &tier, &mut fields).unwrap();
@@ -236,11 +240,13 @@ async fn native_krea_and_gemini_resolution_contracts() {
             json!({"candidates":[{"finishReason":"STOP","content":{"parts":[{"inlineData":{"mimeType":"image/png","data":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a9N8AAAAASUVORK5CYII="}}]}}]}),
         ),
     ]);
-    let image = ImageRequest::new("A bird".into()).with_settings(
-        ImageSettings::default()
-            .with_canvas(Canvas::aspect_ratio(16, 9))
-            .with_resolution(ResolutionTier::new("2k").unwrap()),
-    );
+    let image = ImageRequest::new("A bird").with_settings(ImageSettings::default().with_canvas(
+        Canvas::AspectRatio {
+            width: 16,
+            height: 9,
+            tier: Some(ResolutionTier::new("2k").unwrap()),
+        },
+    ));
     let krea = ImageOptions::default()
         .create(&route("krea", &base, "image/krea/krea-3"))
         .await
@@ -264,13 +270,14 @@ async fn native_krea_and_gemini_resolution_contracts() {
         .await
         .unwrap();
     let video = VideoRequest::new(
-        "A bird moves".into(),
+        "A bird moves",
         VideoInput::ImageToVideo {
             start_image: img("bird"),
             end_image: None,
         },
     );
-    let settings = VideoSettings::default().with_resolution(ResolutionTier::new("1080P").unwrap());
+    let settings =
+        VideoSettings::default().with_canvas(Canvas::Tier(ResolutionTier::new("1080P").unwrap()));
     assert_eq!(
         hailuo
             .validate(
@@ -282,7 +289,7 @@ async fn native_krea_and_gemini_resolution_contracts() {
             .kind(),
         ErrorKind::UnsupportedCapability
     );
-    hailuo
+    let _ = hailuo
         .submit(&video.with_settings(settings.with_duration_seconds(6)))
         .await
         .unwrap();
@@ -307,7 +314,7 @@ async fn native_krea_and_gemini_resolution_contracts() {
         unsupported.validate(&image).unwrap_err().kind(),
         ErrorKind::UnsupportedCapability
     );
-    gemini.generate_image(&image).await.unwrap();
+    gemini.generate_and_wait(&image).await.unwrap();
     let calls: Vec<_> = wires.try_iter().collect();
     assert_eq!(calls.len(), 3);
     assert_eq!(body(&calls[0])["resolution"], "2K");
@@ -342,7 +349,7 @@ async fn builtin_resolution_tiers_dispatch_verified_provider_spellings() {
         .await
         .unwrap();
     let request = VideoRequest::new(
-        "A bird moves".into(),
+        "A bird moves",
         VideoInput::ImageToVideo {
             start_image: img("source"),
             end_image: None,
@@ -351,10 +358,10 @@ async fn builtin_resolution_tiers_dispatch_verified_provider_spellings() {
     .with_settings(
         VideoSettings::default()
             .with_duration_seconds(5)
-            .with_resolution(ResolutionTier::new("720P").unwrap()),
+            .with_canvas(Canvas::Tier(ResolutionTier::new("720P").unwrap())),
     );
     let invalid = request.clone().with_settings(
-        VideoSettings::default().with_resolution(ResolutionTier::new("1080p").unwrap()),
+        VideoSettings::default().with_canvas(Canvas::Tier(ResolutionTier::new("1080p").unwrap())),
     );
     assert_eq!(
         wan.validate(&invalid).unwrap_err().kind(),
@@ -370,7 +377,12 @@ async fn builtin_resolution_tiers_dispatch_verified_provider_spellings() {
         .kind(),
         ErrorKind::Validation
     );
-    let receipt = wan.submit(&request).await.unwrap();
+    let receipt = wan
+        .submit(&request)
+        .await
+        .unwrap()
+        .into_receipt()
+        .expect("video is queued");
     let restored = serde_json::from_value(serde_json::to_value(receipt).unwrap()).unwrap();
     assert!(matches!(
         wan.poll(&restored).await.unwrap(),
@@ -380,13 +392,15 @@ async fn builtin_resolution_tiers_dispatch_verified_provider_spellings() {
         .create(&route("fal", &base, "fal-ai/nano-banana-2"))
         .await
         .unwrap();
-    let image = ImageRequest::new("A bird".into()).with_settings(
-        ImageSettings::default()
-            .with_resolution(ResolutionTier::new("2k").unwrap())
-            .with_canvas(Canvas::aspect_ratio(16, 9)),
-    );
+    let image = ImageRequest::new("A bird").with_settings(ImageSettings::default().with_canvas(
+        Canvas::AspectRatio {
+            width: 16,
+            height: 9,
+            tier: Some(ResolutionTier::new("2k").unwrap()),
+        },
+    ));
     banana
-        .generate_image(
+        .generate_and_wait(
             &image
                 .clone()
                 .with_provider_config(json!({"sync_mode":true})),
@@ -407,15 +421,17 @@ async fn builtin_resolution_tiers_dispatch_verified_provider_spellings() {
         .kind(),
         ErrorKind::Validation
     );
-    qwen.generate_image(&image).await.unwrap();
+    qwen.generate_and_wait(&image).await.unwrap();
     let veo = VideoOptions::default()
         .create(&route("openrouter", &base, "google/veo-3.1"))
         .await
         .unwrap();
-    let video = VideoRequest::new("A bird flies".into(), VideoInput::TextToVideo);
-    let high_resolution = VideoSettings::default()
-        .with_resolution(ResolutionTier::new("4k").unwrap())
-        .with_canvas(Canvas::aspect_ratio(16, 9));
+    let video = VideoRequest::new("A bird flies", VideoInput::TextToVideo);
+    let high_resolution = VideoSettings::default().with_canvas(Canvas::AspectRatio {
+        width: 16,
+        height: 9,
+        tier: Some(ResolutionTier::new("4k").unwrap()),
+    });
     assert_eq!(
         veo.validate(
             &video
@@ -426,7 +442,8 @@ async fn builtin_resolution_tiers_dispatch_verified_provider_spellings() {
         .kind(),
         ErrorKind::UnsupportedCapability
     );
-    veo.submit(&video.with_settings(high_resolution.with_duration_seconds(8)))
+    let _ = veo
+        .submit(&video.with_settings(high_resolution.with_duration_seconds(8)))
         .await
         .unwrap();
     let wires: Vec<_> = wires.try_iter().collect();
@@ -467,13 +484,13 @@ async fn verified_pilots_send_exact_geometry_and_duration() {
         )
         .unwrap();
     let video = registry
-        .video(
+        .video_with(
             &route("fal", &base, "fal-ai/veo3.1"),
             VideoOptions::default(),
         )
         .await
         .unwrap();
-    let request = VideoRequest::new("A train".into(), VideoInput::TextToVideo);
+    let request = VideoRequest::new("A train", VideoInput::TextToVideo);
     assert_eq!(
         video
             .validate(
@@ -485,7 +502,7 @@ async fn verified_pilots_send_exact_geometry_and_duration() {
             .kind(),
         ErrorKind::UnsupportedCapability
     );
-    video
+    let _ = video
         .submit(
             &request.with_settings(
                 VideoSettings::default()
@@ -496,7 +513,7 @@ async fn verified_pilots_send_exact_geometry_and_duration() {
         .await
         .unwrap();
     let image = registry
-        .image(
+        .image_with(
             &route("wavespeed", &base, "wavespeed-ai/z-image/turbo"),
             ImageOptions::default(),
         )
@@ -505,7 +522,7 @@ async fn verified_pilots_send_exact_geometry_and_duration() {
     assert!(matches!(
         image
             .submit(
-                &ImageRequest::new("A train".into())
+                &ImageRequest::new("A train")
                     .with_settings(ImageSettings::default().with_canvas(Canvas::exact(1024, 768)))
             )
             .await
@@ -586,7 +603,7 @@ fn nested_fields_merge_siblings_and_reject_conflicts() {
 fn nested_typed_fields_detect_shadowed_defaults() {
     let overrides = json!({"voice_setting":{"emotion":"happy"}});
     let request =
-        SpeechRequest::new("hello".into()).with_settings(SpeechSettings::default().with_speed(0.9));
+        SpeechRequest::new("hello").with_settings(SpeechSettings::default().with_speed(0.9));
     let path = FieldPath::nested(["voice_setting", "speed"]);
     let translator = SpeechTranslator::synthesize("text").with_speed(path.clone());
     for defaults in [
@@ -619,7 +636,7 @@ fn nested_typed_fields_detect_shadowed_defaults() {
 #[test]
 fn duration_and_canvas_controls_do_not_change_semantics() {
     use DurationEncoding::*;
-    let req = VideoRequest::new("A train".into(), VideoInput::TextToVideo)
+    let req = VideoRequest::new("A train", VideoInput::TextToVideo)
         .with_settings(VideoSettings::default().with_duration_seconds(5));
     for (encoding, expected) in [
         (Seconds, json!(5)),
@@ -634,7 +651,7 @@ fn duration_and_canvas_controls_do_not_change_semantics() {
         );
         assert_eq!(map(&mapper, &req).unwrap()["length"], expected);
     }
-    let sound = SoundRequest::new("rain".into())
+    let sound = SoundRequest::new("rain")
         .with_settings(SoundSettings::default().with_duration_seconds(1.25));
     assert_eq!(
         map(
@@ -645,7 +662,7 @@ fn duration_and_canvas_controls_do_not_change_semantics() {
         .unwrap()["length"],
         1250
     );
-    let song = MusicRequest::new("piano".into())
+    let song = MusicRequest::new("piano")
         .with_settings(MusicSettings::default().with_duration(MusicDuration::MaxSeconds(12.0)));
     assert!(
         map(
@@ -662,14 +679,14 @@ fn duration_and_canvas_controls_do_not_change_semantics() {
         (Canvas::aspect_ratio(32, 18), json!("landscape_16_9")),
         (Canvas::exact(1024, 768), json!({"width":1024,"height":768})),
     ] {
-        let request = ImageRequest::new("A train".into())
-            .with_settings(ImageSettings::default().with_canvas(value));
+        let request =
+            ImageRequest::new("A train").with_settings(ImageSettings::default().with_canvas(value));
         assert_eq!(
             map(&mapper, &ImagePlan::Complete(&request)).unwrap()["image_size"],
             expected
         );
     }
-    let req = ImageRequest::new("A train".into())
+    let req = ImageRequest::new("A train")
         .with_settings(ImageSettings::default().with_canvas(Canvas::aspect_ratio(3, 2)));
     assert!(map(&mapper, &ImagePlan::Complete(&req)).is_err());
 }
@@ -678,7 +695,10 @@ fn duration_and_canvas_controls_do_not_change_semantics() {
 fn image_roles_and_pending_validation() {
     let mapper = ImageTranslator::masked_edit("image_url", "mask_url");
     let masked =
-        ImageRequest::new("Paint the sky".into()).with_masked_edit(img("source"), img("mask"));
+        ImageRequest::new("Paint the sky").with_masked_edit(modelcogs::images::MaskedEdit {
+            source: img("source"),
+            mask: img("mask"),
+        });
     assert_eq!(
         map(&mapper, &ImagePlan::Complete(&masked)).unwrap(),
         json!({"prompt":"Paint the sky","image_url":"https://media.example/source.png","mask_url":"https://media.example/mask.png"})
@@ -691,7 +711,7 @@ fn image_roles_and_pending_validation() {
         .is_err()
     );
     let mapper = ImageTranslator::edit("image_url").with_prompt(PromptField::Forbidden);
-    let source = ImageRequest::new("".into()).with_references(vec![img("source")]);
+    let source = ImageRequest::new("").with_references(vec![img("source")]);
     assert_eq!(
         map(&mapper, &ImagePlan::Complete(&source)).unwrap(),
         json!({"image_url":"https://media.example/source.png"})
@@ -700,12 +720,12 @@ fn image_roles_and_pending_validation() {
         map(
             &mapper,
             &ImagePlan::Complete(
-                &ImageRequest::new("ignore me".into()).with_references(vec![img("source")])
+                &ImageRequest::new("ignore me").with_references(vec![img("source")])
             )
         )
         .is_err()
     );
-    let pending = ImageRequest::new("paint".into());
+    let pending = ImageRequest::new("paint");
     assert!(
         map(
             &ImageTranslator::edit("source"),
@@ -740,9 +760,7 @@ fn image_roles_and_pending_validation() {
     assert_eq!(
         map(
             &router,
-            &ImagePlan::Complete(
-                &ImageRequest::new("Edit".into()).with_references(vec![img("source")])
-            )
+            &ImagePlan::Complete(&ImageRequest::new("Edit").with_references(vec![img("source")]))
         )
         .unwrap()["input_references"],
         json!([{"type":"image_url","image_url":{"url":"https://media.example/source.png"}}])
@@ -751,7 +769,7 @@ fn image_roles_and_pending_validation() {
 
 #[test]
 fn mixed_reference_order_is_explicit_and_round_trips() {
-    let request = VideoRequest::new("A train".into(), VideoInput::TextToVideo)
+    let request = VideoRequest::new("A train", VideoInput::TextToVideo)
         .with_reference(VideoReference::Image(img("one")))
         .with_reference(VideoReference::Audio(aud("two")))
         .with_reference(VideoReference::Image(img("three")));
@@ -831,21 +849,21 @@ async fn motion_extension_and_dialogue_use_distinct_roles() {
         )
         .unwrap();
     let motion = VideoRequest::new(
-        "Dance".into(),
+        "Dance",
         VideoInput::MotionTransfer {
             character_image: img("character"),
             driving_video: vid("performance"),
         },
     );
     let extend = VideoRequest::new(
-        "Continue".into(),
+        "Continue",
         VideoInput::ExtendVideo {
             video: vid("source"),
         },
     )
     .with_settings(VideoSettings::default().with_duration_seconds(5));
     let dialogue = VideoRequest::new(
-        "".into(),
+        "",
         VideoInput::DialogueToVideo {
             source: DialogueSource::Image(img("portrait")),
             tracks: vec![aud("left"), aud("right")],
@@ -858,8 +876,8 @@ async fn motion_extension_and_dialogue_use_distinct_roles() {
         ("wavespeed-ai/infinitetalk/multi", dialogue),
     ] {
         let req: VideoRequest = serde_json::from_value(serde_json::to_value(req).unwrap()).unwrap();
-        registry
-            .video(&route("wavespeed", &base, model), VideoOptions::default())
+        let _ = registry
+            .video_with(&route("wavespeed", &base, model), VideoOptions::default())
             .await
             .unwrap()
             .submit(&req)
@@ -878,7 +896,7 @@ async fn motion_extension_and_dialogue_use_distinct_roles() {
     let mapper = VideoTranslator::dialogue_video("video", ["left", "right"])
         .with_dialogue_order("order", [(DialogueOrder::Simultaneous, "meanwhile")]);
     let req = VideoRequest::new(
-        "".into(),
+        "",
         VideoInput::DialogueToVideo {
             source: DialogueSource::Video(vid("source")),
             tracks: vec![aud("left")],
@@ -887,7 +905,7 @@ async fn motion_extension_and_dialogue_use_distinct_roles() {
     );
     assert!(map(&mapper, &req).is_err());
     let req = VideoRequest::new(
-        "".into(),
+        "",
         VideoInput::DialogueToVideo {
             source: DialogueSource::Video(vid("source")),
             tracks: vec![aud("left"), aud("right")],
@@ -937,30 +955,30 @@ async fn audio_roles_and_nested_voice_fields_reach_fal() {
             MusicTranslator::from_image("prompt", "image_url").with_lyrics("lyrics"),
         )
         .unwrap()
-        .with_stt_translator(
+        .with_transcription_translator(
             "fal:///fixture/stt",
-            SttTranslator::transcribe("audio_url")
+            TranscriptionTranslator::transcribe("audio_url")
                 .with_language_map("language_code", [("hi", "hin")]),
         )
         .unwrap();
     let speech = registry
-        .speech(
+        .speech_with(
             &route("fal", &base, "fixture/speech"),
             SpeechOptions::default()
                 .with_provider_config(json!({"voice_setting":{"emotion":"sad"}})),
         )
         .await
         .unwrap();
-    speech
+    let _ = speech
         .submit(
-            &SpeechRequest::new("hello".into())
+            &SpeechRequest::new("hello")
                 .with_voice(Voice::id("fal/fixture/speech", "speaker"))
                 .with_settings(SpeechSettings::default().with_speed(0.9)),
         )
         .await
         .unwrap();
     let conversion = registry
-        .speech(
+        .speech_with(
             &route("fal", &base, "fixture/convert"),
             SpeechOptions::default(),
         )
@@ -978,7 +996,7 @@ async fn audio_roles_and_nested_voice_fields_reach_fal() {
             ],
         },
     );
-    conversion
+    let _ = conversion
         .submit(
             &SpeechRequest::new(SpeechInput::SpeechToSpeech {
                 audio: aud("source"),
@@ -987,29 +1005,27 @@ async fn audio_roles_and_nested_voice_fields_reach_fal() {
         )
         .await
         .unwrap();
-    registry
-        .sound(
+    let _ = registry
+        .sound_with(
             &route("fal", &base, "fixture/sound"),
             SoundOptions::default(),
         )
         .await
         .unwrap()
-        .submit(
-            &SoundRequest::new("".into()).with_input(AudioInput::VideoToAudio {
-                video: vid("scene"),
-            }),
-        )
+        .submit(&SoundRequest::new("").with_input(AudioInput::VideoToAudio {
+            video: vid("scene"),
+        }))
         .await
         .unwrap();
-    registry
-        .music(
+    let _ = registry
+        .music_with(
             &route("fal", &base, "fixture/music"),
             MusicOptions::default(),
         )
         .await
         .unwrap()
         .submit(
-            &MusicRequest::new("piano".into())
+            &MusicRequest::new("piano")
                 .with_input(AudioInput::ImageToAudio {
                     image: img("scene"),
                 })
@@ -1017,13 +1033,19 @@ async fn audio_roles_and_nested_voice_fields_reach_fal() {
         )
         .await
         .unwrap();
-    registry
-        .stt(&route("fal", &base, "fixture/stt"), SttOptions::default())
+    let _ = registry
+        .transcription_with(
+            &route("fal", &base, "fixture/stt"),
+            TranscriptionOptions::default(),
+        )
         .await
         .unwrap()
         .submit(
-            &SttRequest::new("audio/wav".into(), vec![1, 2, 3])
-                .with_settings(SttSettings::default().with_language("hi")),
+            &TranscriptionRequest::new(modelcogs::audio::generation::AudioData::Bytes {
+                mime_type: "audio/wav".into(),
+                data: vec![1, 2, 3],
+            })
+            .with_settings(TranscriptionSettings::default().with_language("hi")),
         )
         .await
         .unwrap();
@@ -1043,17 +1065,14 @@ async fn audio_roles_and_nested_voice_fields_reach_fal() {
 #[test]
 fn openrouter_normalized_new_roles() {
     let mapper = VideoTranslator::openrouter();
-    let source = VideoRequest::new(
-        "Continue".into(),
-        VideoInput::ExtendVideo { video: vid("a") },
-    )
-    .with_settings(VideoSettings::default().with_duration_seconds(5));
+    let source = VideoRequest::new("Continue", VideoInput::ExtendVideo { video: vid("a") })
+        .with_settings(VideoSettings::default().with_duration_seconds(5));
     assert_eq!(
         map(&mapper, &source).unwrap(),
         json!({"prompt":"Continue","task":"extend","duration":5,"input_references":[{"type":"video_url","video_url":{"url":"https://media.example/a.mp4"}}]})
     );
     let speech = VideoRequest::new(
-        "".into(),
+        "",
         VideoInput::SpeechToVideo {
             image: Some(img("a")),
             audio: aud("voice"),
@@ -1064,7 +1083,7 @@ fn openrouter_normalized_new_roles() {
         json!({"input_references":[{"type":"image_url","image_url":{"url":"https://media.example/a.png"}},{"type":"audio_url","audio_url":{"url":"https://media.example/voice.wav"}}]})
     );
     let image_only = VideoRequest::new(
-        "".into(),
+        "",
         VideoInput::ImageToVideo {
             start_image: img("portrait"),
             end_image: None,
@@ -1074,7 +1093,7 @@ fn openrouter_normalized_new_roles() {
     assert!(payload.get("prompt").is_none());
     assert!(payload.get("frame_images").is_some());
     let edit = VideoRequest::new(
-        "Fix it".into(),
+        "Fix it",
         VideoInput::VideoToVideo {
             video: vid("a"),
             audio: None,
@@ -1082,7 +1101,7 @@ fn openrouter_normalized_new_roles() {
     );
     assert_eq!(map(&mapper, &edit).unwrap()["task"], "edit");
     let no_prompt = VideoRequest::new(
-        "".into(),
+        "",
         VideoInput::VideoToVideo {
             video: vid("a"),
             audio: None,
@@ -1116,35 +1135,53 @@ async fn normalized_openrouter_extension_and_upscale_submit() {
         )
         .unwrap();
     let extension = registry
-        .video(
+        .video_with(
             &route("openrouter", &base, "x-ai/grok-imagine-video"),
             VideoOptions::default(),
         )
         .await
         .unwrap();
     let req = VideoRequest::new(
-        "Continue".into(),
+        "Continue",
         VideoInput::ExtendVideo {
             video: vid("source"),
         },
     )
     .with_settings(VideoSettings::default().with_duration_seconds(5));
-    assert_eq!(extension.submit(&req).await.unwrap().id, "extend");
+    assert_eq!(
+        extension
+            .submit(&req)
+            .await
+            .unwrap()
+            .into_receipt()
+            .unwrap()
+            .id(),
+        "extend"
+    );
     let upscale = registry
-        .video(
+        .video_with(
             &route("openrouter", &base, "black-forest-labs/flux-video-upscale"),
             VideoOptions::default(),
         )
         .await
         .unwrap();
     let req = VideoRequest::new(
-        "".into(),
+        "",
         VideoInput::VideoToVideo {
             video: vid("source"),
             audio: None,
         },
     );
-    assert_eq!(upscale.submit(&req).await.unwrap().id, "upscale");
+    assert_eq!(
+        upscale
+            .submit(&req)
+            .await
+            .unwrap()
+            .into_receipt()
+            .unwrap()
+            .id(),
+        "upscale"
+    );
     let calls: Vec<_> = wires.try_iter().map(|wire| body(&wire)).collect();
     assert_eq!(
         calls,

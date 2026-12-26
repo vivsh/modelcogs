@@ -41,16 +41,13 @@ async fn reference_requests_preserve_wire_format() {
             .await
             .unwrap();
         let request = refs.iter().cloned().fold(
-            VideoRequest::new("Guide".into(), VideoInput::TextToVideo),
+            VideoRequest::new("Guide", VideoInput::TextToVideo),
             VideoRequest::with_reference,
         );
-        let legacy = VideoRequest::new(
-            "Guide".into(),
-            VideoInput::ReferenceToVideo { references: refs },
-        );
+        let legacy = VideoRequest::new("Guide", VideoInput::ReferenceToVideo).with_references(refs);
         let restored = serde_json::from_slice(&serde_json::to_vec(&request).unwrap()).unwrap();
-        client.submit(&legacy).await.unwrap();
-        client.submit(&restored).await.unwrap();
+        let _ = client.submit(&legacy).await.unwrap();
+        let _ = client.submit(&restored).await.unwrap();
         let original = body(&calls.try_recv().unwrap());
         let updated = body(&calls.try_recv().unwrap());
         assert_eq!(original, updated, "{route}");
@@ -76,7 +73,7 @@ async fn unsupported_video_combinations_never_reach_the_provider() {
         data: "YQ==".into(),
     };
     let guided = VideoRequest::new(
-        "Guide".into(),
+        "Guide",
         VideoInput::ImageToVideo {
             start_image: frame.clone(),
             end_image: None,
@@ -87,14 +84,14 @@ async fn unsupported_video_combinations_never_reach_the_provider() {
         url: "https://asset.example/speech.wav".into(),
     };
     let speech = VideoRequest::new(
-        "Talk".into(),
+        "Talk",
         VideoInput::SpeechToVideo {
             image: Some(frame),
             audio: audio.clone(),
         },
     );
     let edit = VideoRequest::new(
-        "Edit".into(),
+        "Edit",
         VideoInput::VideoToVideo {
             video: VideoData::Url {
                 url: "https://asset.example/source.mp4".into(),
@@ -102,7 +99,7 @@ async fn unsupported_video_combinations_never_reach_the_provider() {
             audio: None,
         },
     );
-    let sound = VideoRequest::new("Guide".into(), VideoInput::TextToVideo)
+    let sound = VideoRequest::new("Guide", VideoInput::TextToVideo)
         .with_reference(VideoReference::Audio(audio));
     for route in [
         "fal:///fal-ai/wan/v2.2-5b/image-to-video",

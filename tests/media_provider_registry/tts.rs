@@ -1,32 +1,37 @@
 use super::http::serve;
-use modelcogs::audio::tts::TtsBackend;
-use modelcogs::audio::tts::{TtsClient, TtsOptions, TtsRequest, TtsResponse};
+use modelcogs::audio::speech::SpeechBackend;
+use modelcogs::audio::speech::{SpeechClient, SpeechOptions, SpeechRequest, SpeechResponse};
 use modelcogs::registry::{ProviderFactory, ProviderRegistry};
 use modelcogs::{ErrorBody, ErrorKind, ModelError, ModelUrl, Provider};
 use serde_json::{Value, json};
 
 struct SpeechProvider;
-struct SpeechClient {
+struct StudioSpeech {
     http: reqwest::Client,
     url: ModelUrl,
 }
 
-impl ProviderFactory<TtsOptions> for SpeechProvider {
-    type Client = TtsClient;
-    async fn create(&self, url: &ModelUrl, _options: TtsOptions) -> Result<TtsClient, ModelError> {
-        Ok(TtsClient::from_backend(SpeechClient {
+impl ProviderFactory<SpeechOptions> for SpeechProvider {
+    type Client = SpeechClient;
+    async fn create(
+        &self,
+        url: &ModelUrl,
+        _options: SpeechOptions,
+    ) -> Result<SpeechClient, ModelError> {
+        Ok(SpeechClient::from_backend(StudioSpeech {
             http: reqwest::Client::new(),
             url: url.clone(),
         }))
     }
 }
 
-impl TtsBackend for SpeechClient {
+impl SpeechBackend for StudioSpeech {
     /// Performs one synthetic provider request and normalizes errors using only the public API.
     async fn submit(
         &self,
-        request: &TtsRequest,
-    ) -> Result<modelcogs::Submission<TtsResponse>, ModelError> {
+        request: &SpeechRequest,
+        _headers: &::http::HeaderMap,
+    ) -> Result<modelcogs::Submission<SpeechResponse>, ModelError> {
         let secrets = self.url.api_key().into_iter().collect::<Vec<_>>();
         let response = self
             .http
@@ -48,7 +53,7 @@ impl TtsBackend for SpeechClient {
 }
 
 /// Preserves original wire bytes for HTTP and JSON failures without logging private audio/text.
-fn decode(status: u16, body: &[u8], secrets: &[&str]) -> Result<TtsResponse, ModelError> {
+fn decode(status: u16, body: &[u8], secrets: &[&str]) -> Result<SpeechResponse, ModelError> {
     let result = if status != 200 {
         Err(ModelError::new(ErrorKind::Http, "voice is unavailable")
             .with_provider_code("unsupported_voice", secrets)
@@ -57,7 +62,7 @@ fn decode(status: u16, body: &[u8], secrets: &[&str]) -> Result<TtsResponse, Mod
     } else {
         serde_json::from_slice::<Value>(body)
             .map(|raw| {
-                let mut value = TtsResponse::new("audio/wav".into(), vec![1, 2, 3]);
+                let mut value = SpeechResponse::new("audio/wav".into(), vec![1, 2, 3]);
                 value.raw_metadata = Some(raw);
                 value
             })
@@ -75,19 +80,19 @@ fn decode(status: u16, body: &[u8], secrets: &[&str]) -> Result<TtsResponse, Mod
 async fn external_tts_executes_after_registry_is_dropped() {
     let (base, requests) = serve(200, r#"{"audio":"synthetic"}"#);
     let registry = ProviderRegistry::new()
-        .with_tts_factory(modelcogs::Provider::External("acme".into()), SpeechProvider)
+        .with_speech_factory(modelcogs::Provider::External("acme".into()), SpeechProvider)
         .unwrap();
     let client = registry
-        .tts(
+        .speech_with(
             &format!("acme:///nested/speech?base_url={base}"),
-            TtsOptions::default(),
+            SpeechOptions::default(),
         )
         .await
         .unwrap();
     assert!(requests.try_recv().is_err());
     drop(registry);
     let response = client
-        .finish_speech(&TtsRequest::new("hello".into()))
+        .finish_speech(&SpeechRequest::new("hello"))
         .await
         .unwrap();
     assert_eq!(response.data, [1, 2, 3]);
@@ -106,17 +111,17 @@ async fn external_tts_preserves_failures() {
     ] {
         let (base, requests) = serve(status, body);
         let registry = ProviderRegistry::new()
-            .with_tts_factory(modelcogs::Provider::External("acme".into()), SpeechProvider)
+            .with_speech_factory(modelcogs::Provider::External("acme".into()), SpeechProvider)
             .unwrap();
         let client = registry
-            .tts(
+            .speech_with(
                 &format!("acme:///speech?base_url={base}"),
-                TtsOptions::default(),
+                SpeechOptions::default(),
             )
             .await
             .unwrap();
         let error = client
-            .finish_speech(&TtsRequest::default())
+            .finish_speech(&SpeechRequest::new(""))
             .await
             .unwrap_err();
         assert_eq!(error.kind(), kind);
@@ -139,7 +144,7 @@ async fn external_tts_preserves_failures() {
 async fn unsupported_constructor_is_informative() {
     let registry = ProviderRegistry::default();
     let error = registry
-        .tts("acme:///speech", TtsOptions::default())
+        .speech_with("acme:///speech", SpeechOptions::default())
         .await
         .err()
         .unwrap();
@@ -154,19 +159,19 @@ use crate::media_jobs::SpeechFixture as _;
 /// A third-party backend automatically rejects portable controls until it implements their contract.
 #[tokio::test]
 async fn external_tts_requires_portable_settings_support() {
-    use modelcogs::audio::tts::TtsSettings;
+    use modelcogs::audio::speech::SpeechSettings;
     let (base, requests) = serve(200, "{}");
     let client = ProviderRegistry::new()
-        .with_tts_factory(modelcogs::Provider::External("acme".into()), SpeechProvider)
+        .with_speech_factory(modelcogs::Provider::External("acme".into()), SpeechProvider)
         .unwrap()
-        .tts(
+        .speech_with(
             &format!("acme:///speech?base_url={base}"),
-            TtsOptions::default(),
+            SpeechOptions::default(),
         )
         .await
         .unwrap();
     let request =
-        TtsRequest::new("Hello".into()).with_settings(TtsSettings::default().with_speed(1.0));
+        SpeechRequest::new("Hello").with_settings(SpeechSettings::default().with_speed(1.0));
     assert_eq!(
         client.validate(&request).unwrap_err().kind(),
         ErrorKind::UnsupportedCapability

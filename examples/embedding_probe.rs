@@ -1,5 +1,5 @@
 //! Opt-in inference probe. Normal tests never invoke this program or download models.
-use modelcogs::embeddings::{EmbedRequest, EmbeddingOptions, FastEmbedOptions};
+use modelcogs::embeddings::{EmbeddingOptions, EmbeddingRequest, FastEmbedOptions};
 use std::time::Instant;
 
 /// Takes a model URL and, for FastEmbed, explicit cache and revision arguments.
@@ -35,10 +35,7 @@ async fn main() -> Result<(), modelcogs::ModelError> {
     let started = Instant::now();
     let client = options.create(url).await?;
     let initialization = started.elapsed();
-    let request = EmbedRequest::batch([
-        "A cat sits on the mat.".into(),
-        "A dog runs in the park.".into(),
-    ]);
+    let request = EmbeddingRequest::batch(["A cat sits on the mat.", "A dog runs in the park."]);
     let started = Instant::now();
     let result = client.embed(&request).await?;
     println!(

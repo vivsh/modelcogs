@@ -3,7 +3,7 @@ use crate::{
     GenerationMetadata,
     audio::{
         generation::{AudioData, pcm16_wav},
-        stt::SttSettings,
+        transcription::TranscriptionSettings,
     },
 };
 
@@ -30,8 +30,8 @@ impl Recognizer for Mock {
     }
 }
 
-fn client(failure: bool) -> SttClient {
-    SttClient::from_backend(Backend {
+fn client(failure: bool) -> TranscriptionClient {
+    TranscriptionClient::from_backend(Backend {
         model: Arc::new(Mock { failure }),
         threads: 2,
         locator: "whisper-test".into(),
@@ -41,8 +41,11 @@ fn client(failure: bool) -> SttClient {
 #[tokio::test]
 async fn transcription_dispatch_decodes_resamples_and_propagates_inference_errors() {
     let wav = pcm16_wav(vec![0; 800 * 2], 8000).unwrap();
-    let request = SttRequest::new("audio/wav".into(), wav)
-        .with_settings(SttSettings::default().with_language("hi"));
+    let request = TranscriptionRequest::new(crate::audio::generation::AudioData::Bytes {
+        mime_type: "audio/wav".into(),
+        data: wav,
+    })
+    .with_settings(TranscriptionSettings::default().with_language("hi"));
     let Submission::Complete(result) = client(false).submit(&request).await.unwrap() else {
         panic!("expected direct submission")
     };
@@ -60,7 +63,7 @@ async fn transcription_dispatch_decodes_resamples_and_propagates_inference_error
             .validate(
                 &request
                     .clone()
-                    .with_settings(SttSettings::default().with_language("zz"))
+                    .with_settings(TranscriptionSettings::default().with_language("zz"))
             )
             .is_err()
     );
@@ -71,7 +74,7 @@ async fn transcription_dispatch_decodes_resamples_and_propagates_inference_error
     );
     assert!(
         client(false)
-            .submit(&SttRequest::from_audio(AudioData::Url {
+            .submit(&TranscriptionRequest::new(AudioData::Url {
                 url: "https://example.com/test.wav".into()
             }))
             .await
@@ -82,8 +85,11 @@ async fn transcription_dispatch_decodes_resamples_and_propagates_inference_error
 #[test]
 fn local_language_selection_uses_the_runtime_vocabulary_and_existing_alias() {
     let request = |language| {
-        SttRequest::new("audio/wav".into(), vec![])
-            .with_settings(SttSettings::default().with_language(language))
+        TranscriptionRequest::new(crate::audio::generation::AudioData::Bytes {
+            mime_type: "audio/wav".into(),
+            data: vec![],
+        })
+        .with_settings(TranscriptionSettings::default().with_language(language))
     };
     assert_eq!(prepare(&request("ja")).unwrap(), Some("ja"));
     assert_eq!(prepare(&request("jv")).unwrap(), Some("jw"));

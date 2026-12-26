@@ -10,7 +10,7 @@ mod backend;
 pub use backend::{VideoBackend, VideoClient};
 pub use types::{
     DialogueOrder, DialogueSource, LipSyncMode, LipSyncModel, ReferenceOrder, VideoData,
-    VideoEvent, VideoInput, VideoJobStatus, VideoReference, VideoRequest, VideoResponse,
+    VideoEvent, VideoEventStatus, VideoInput, VideoReference, VideoRequest, VideoResponse,
     VideoSettings,
 };
 

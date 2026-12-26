@@ -1,6 +1,6 @@
 //! Model-specific Gemini text-to-image size and aspect ratio validation.
 use super::media;
-use crate::images::{Canvas, ImageData, ImageOptions, ImageRequest};
+use crate::images::{Canvas, ImageOptions, ImageRequest};
 use crate::{ModelError, ModelUrl, Provider};
 use serde_json::{Map, Value, json};
 
@@ -90,7 +90,7 @@ pub(super) fn validate_portable(
         }
         model.canvas.resolution_label(resolution)?;
     }
-    if let Some(canvas) = settings.canvas() {
+    if let Some(canvas) = settings.geometry() {
         if !matches!(canvas, Canvas::AspectRatio { .. }) {
             return Err(unsupported("requested image canvas"));
         }
@@ -108,17 +108,13 @@ pub(super) fn validate_portable(
     }
     model.limits.check(request, count)?;
     for reference in request.references() {
-        match reference {
-            ImageData::Base64 { mime_type, .. }
-                if matches!(
-                    mime_type.as_str(),
-                    "image/jpeg" | "image/png" | "image/webp"
-                ) => {}
-            _ => {
-                return Err(unsupported(
-                    "image references other than inline PNG, JPEG or WebP on this adapter",
-                ));
-            }
+        if !reference
+            .base64_info()
+            .is_some_and(|(mime, _)| matches!(mime, "image/jpeg" | "image/png" | "image/webp"))
+        {
+            return Err(unsupported(
+                "image references other than inline PNG, JPEG or WebP on this adapter",
+            ));
         }
     }
     Ok(())
@@ -171,15 +167,16 @@ pub(super) fn payload(
             json!(mapping.canvas.resolution_label(resolution)?);
     }
     generation["responseModalities"] = json!(["TEXT", "IMAGE"]);
-    if let Some(canvas @ Canvas::AspectRatio { .. }) = request.settings().canvas() {
+    if let Some(canvas @ Canvas::AspectRatio { .. }) = request.settings().geometry() {
         generation["imageConfig"]["aspectRatio"] = json!(mapping.canvas.ratio_value(canvas)?);
     }
     payload["generationConfig"] = generation;
     let mut parts = vec![json!({"text":request.prompt()})];
     for reference in request.references() {
-        let ImageData::Base64 { mime_type, data } = reference else {
-            return Err(media::invalid("expected inline Gemini image reference"));
-        };
+        let ((mime_type, _), data) = reference
+            .base64_info()
+            .zip(reference.base64_data())
+            .ok_or_else(|| media::invalid("expected inline Gemini image reference"))?;
         parts.push(json!({"inlineData":{"mimeType":mime_type,"data":data}}));
     }
     payload["contents"] = json!([{"role":"user", "parts":parts}]);

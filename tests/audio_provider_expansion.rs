@@ -12,7 +12,9 @@ use modelcogs::audio::{
 use modelcogs::audio::{
     generation::{AudioData, AudioResponse},
     music::{MusicOptions, MusicRequest, MusicSettings},
-    stt::{SttOptions, SttRequest, SttSettings, SttTranslator},
+    transcription::{
+        TranscriptionOptions, TranscriptionRequest, TranscriptionSettings, TranscriptionTranslator,
+    },
     voice::VoiceSample,
 };
 use modelcogs::{
@@ -95,14 +97,14 @@ async fn wavespeed_speech_restore_and_download_failure() {
     let model = "minimax/speech-2.8-hd";
     let url = route("wavespeed", &base, model);
     let client = SpeechOptions::default().create(&url).await.unwrap();
-    let request = SpeechRequest::new("Hello".into())
+    let request = SpeechRequest::new("Hello")
         .with_voice(Voice::id(format!("wavespeed/{model}"), "voice"))
         .with_settings(
             SpeechSettings::default()
                 .with_speed(1.2)
                 .with_format(AudioFormat::Wav),
         )
-        .with_webhook_url("https://app.example/callback".into());
+        .with_webhook_url("https://app.example/callback");
     let receipt = queued(
         client
             .with_provider_header("X-Work", "speech")
@@ -140,7 +142,7 @@ async fn wavespeed_speech_restore_and_download_failure() {
             .kind(),
         ErrorKind::UnsupportedCapability
     );
-    convert
+    let _ = convert
         .submit(&SpeechRequest::new(SpeechInput::SpeechToSpeech {
             audio: hosted(),
         }))
@@ -185,7 +187,7 @@ async fn wavespeed_music_preserves_all_outputs_and_saved_count() {
     ]);
     let model = route("wavespeed", &base, "mureka-ai/mureka-v7.6/generate-song");
     let music = MusicOptions::default().create(&model).await.unwrap();
-    let request = MusicRequest::new("Jazz".into())
+    let request = MusicRequest::new("Jazz")
         .with_lyrics("Hello world")
         .with_settings(
             MusicSettings::default()
@@ -194,7 +196,7 @@ async fn wavespeed_music_preserves_all_outputs_and_saved_count() {
         );
     let job = queued(music.submit(&request).await.unwrap());
     let saved = serde_json::to_value(&job).unwrap();
-    assert_eq!(saved["operation"], json!({"music":{"count":2}}));
+    assert_eq!(saved["operation"], json!({"kind":"music","count":2}));
     let restored: JobReceipt = serde_json::from_value(saved).unwrap();
     let other = MusicOptions::default().create(&model).await.unwrap();
     assert_eq!(
@@ -220,7 +222,7 @@ async fn wavespeed_music_preserves_all_outputs_and_saved_count() {
         .await
         .unwrap();
     assert!(sound.poll(&restored).await.is_err());
-    let effect = SoundRequest::new("Rain".into()).with_settings(
+    let effect = SoundRequest::new("Rain").with_settings(
         SoundSettings::default()
             .with_duration_seconds(4.5)
             .with_looped(true),
@@ -253,17 +255,29 @@ async fn wavespeed_structured_stt_is_opt_in_and_recoverable() {
         ),
     ]);
     let model = route("wavespeed", &base, "studio/transcriber");
-    assert!(SttOptions::default().create(&model).await.is_err());
+    assert!(
+        TranscriptionOptions::default()
+            .create(&model)
+            .await
+            .is_err()
+    );
     let registry = crate::catalog_fixture::registry()
-        .with_stt_translator(
+        .with_transcription_translator(
             "wavespeed:///studio/transcriber",
-            SttTranslator::transcribe("audio").with_language("language"),
+            TranscriptionTranslator::transcribe("audio").with_language("language"),
         )
         .unwrap();
-    let client = registry.stt(&model, SttOptions::default()).await.unwrap();
-    assert!(client.validate(&SttRequest::from_audio(inline())).is_err());
-    let request =
-        SttRequest::from_audio(hosted()).with_settings(SttSettings::default().with_language("hi"));
+    let client = registry
+        .transcription_with(&model, TranscriptionOptions::default())
+        .await
+        .unwrap();
+    assert!(
+        client
+            .validate(&TranscriptionRequest::new(inline()))
+            .is_err()
+    );
+    let request = TranscriptionRequest::new(hosted())
+        .with_settings(TranscriptionSettings::default().with_language("hi"));
     let job = queued(client.submit(&request).await.unwrap());
     let job = serde_json::from_slice(&serde_json::to_vec(&job).unwrap()).unwrap();
     assert_eq!(
@@ -333,16 +347,16 @@ async fn openrouter_transcription_formats_cost_and_metadata() {
         (200,"application/json\r\nx-generation-id: gen-transcript", format!(r#"{{"text":"नमस्ते","words":[{{"word":"नमस्ते","start":0.1}}],"usage":{{"input_tokens":5,"output_tokens":2,"seconds":1.5{usage}}}}}"#))
     }).collect();
     let (base, calls) = wire::serve(responses);
-    let client = SttOptions::default()
+    let client = TranscriptionOptions::default()
         .create(&route("openrouter", &base, "openai/whisper-large-v3"))
         .await
         .unwrap();
     for (index, (mime, _)) in formats.iter().enumerate() {
-        let request = SttRequest::from_audio(AudioData::Base64 {
+        let request = TranscriptionRequest::new(AudioData::Base64 {
             mime_type: (*mime).into(),
             data: "d2F2ZQ==".into(),
         })
-        .with_settings(SttSettings::default().with_language("hi"))
+        .with_settings(TranscriptionSettings::default().with_language("hi"))
         .with_provider_config(
             json!({"response_format":"verbose_json","timestamp_granularities":["word"]}),
         );
@@ -391,21 +405,29 @@ async fn openrouter_transcription_rejects_invalid_inputs_before_dispatch() {
         wire::json(json!({"text":3})),
         wire::json(json!({"text":""})),
     ]);
-    let client = SttOptions::default()
+    let client = TranscriptionOptions::default()
         .create(&route("openrouter", &base, "test/model"))
         .await
         .unwrap();
-    let request = || SttRequest::new("audio/wav".into(), b"wave".to_vec());
+    let request = || {
+        TranscriptionRequest::new(modelcogs::audio::generation::AudioData::Bytes {
+            mime_type: "audio/wav".into(),
+            data: b"wave".to_vec(),
+        })
+    };
     for invalid in [
-        SttRequest::from_audio(hosted()),
-        SttRequest::new("audio/xyz".into(), vec![1]),
+        TranscriptionRequest::new(hosted()),
+        TranscriptionRequest::new(modelcogs::audio::generation::AudioData::Bytes {
+            mime_type: "audio/xyz".into(),
+            data: vec![1],
+        }),
         request().with_provider_config(json!({"input_audio":{"format":"wav","data":"YQ=="}})),
-        request().with_settings(SttSettings::default().with_language("hin")),
+        request().with_settings(TranscriptionSettings::default().with_language("hin")),
         request()
-            .with_settings(SttSettings::default().with_language("hi"))
+            .with_settings(TranscriptionSettings::default().with_language("hi"))
             .with_provider_config(json!({"language":"en"})),
         request().with_provider_config(json!({"timestamp_granularities":["word"]})),
-        request().with_webhook_url("https://app.example/callback".into()),
+        request().with_webhook_url("https://app.example/callback"),
     ] {
         assert!(client.submit(&invalid).await.is_err());
     }
@@ -421,25 +443,28 @@ async fn openrouter_transcription_rejects_invalid_inputs_before_dispatch() {
 }
 
 #[test]
-fn old_recordings_and_receipts_roundtrip() {
-    let old = json!({"mime_type":"audio/wav","data":[1,2],"provider_config":null});
-    let stt: SttRequest = serde_json::from_value(old.clone()).unwrap();
+fn recordings_and_receipt_operations_roundtrip() {
+    let old = json!({"audio":{"type":"bytes","mime_type":"audio/wav","data":[1,2]},"provider_config":null});
+    let stt: TranscriptionRequest = serde_json::from_value(old.clone()).unwrap();
     assert_eq!(serde_json::to_value(&stt).unwrap(), old);
-    let old_sample = json!({"mime_type":"audio/wav","data":[1,2],"transcript":"hello"});
+    let old_sample =
+        json!({"audio":{"type":"bytes","mime_type":"audio/wav","data":[1,2]},"transcript":"hello"});
     let sample: VoiceSample = serde_json::from_value(old_sample.clone()).unwrap();
     assert_eq!(serde_json::to_value(&sample).unwrap(), old_sample);
-    let new = SttRequest::from_audio(hosted());
-    let roundtrip: SttRequest =
+    let new = TranscriptionRequest::new(hosted());
+    let roundtrip: TranscriptionRequest =
         serde_json::from_value(serde_json::to_value(&new).unwrap()).unwrap();
     assert_eq!(roundtrip.audio(), new.audio());
-    let old_output =
-        json!({"audio":{"type":"url","url":"https://media.example/song.mp3"},"raw_metadata":null});
+    let old_output = json!({"audios":[{"type":"url","url":"https://media.example/song.mp3"}],"raw_metadata":null});
     let audio: AudioResponse = serde_json::from_value(old_output.clone()).unwrap();
     assert_eq!(serde_json::to_value(&audio).unwrap(), old_output);
     assert!(serde_json::from_value::<AudioResponse>(json!({"audios":[]})).is_err());
-    let music: JobOperation = serde_json::from_value(json!("music")).unwrap();
+    let music: JobOperation = serde_json::from_value(json!({"kind":"music"})).unwrap();
     assert!(matches!(music, JobOperation::Music { count: None }));
-    assert_eq!(serde_json::to_value(&music).unwrap(), json!("music"));
+    assert_eq!(
+        serde_json::to_value(&music).unwrap(),
+        json!({"kind":"music"})
+    );
 }
 
 #[tokio::test]
@@ -462,14 +487,13 @@ async fn fal_music_translation_retains_all_sonilo_tracks() {
         )
         .unwrap();
     let client = registry
-        .music(&route("fal", &base, model), MusicOptions::default())
+        .music_with(&route("fal", &base, model), MusicOptions::default())
         .await
         .unwrap();
-    let request =
-        MusicRequest::new("Jazz".into()).with_settings(MusicSettings::default().with_count(2));
+    let request = MusicRequest::new("Jazz").with_settings(MusicSettings::default().with_count(2));
     let receipt = queued(client.submit(&request).await.unwrap());
     assert!(matches!(
-        receipt.operation,
+        receipt.operation(),
         JobOperation::Music { count: Some(2) }
     ));
     let response = succeeded(client.poll(&receipt).await.unwrap());

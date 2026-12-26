@@ -71,11 +71,11 @@ impl VoiceCloneBackend for Backend<()> {
         true
     }
 
-    async fn submit(&self, request: &VoiceCloneRequest) -> Result<Submission<Voice>, ModelError> {
-        self.submit_with_headers(request, &HeaderMap::new()).await
+    fn supports_submit_headers(&self) -> bool {
+        true
     }
 
-    async fn submit_with_headers(
+    async fn submit(
         &self,
         request: &VoiceCloneRequest,
         headers: &HeaderMap,
@@ -104,11 +104,11 @@ impl VoiceCloneBackend for Backend<()> {
         .map(Submission::Queued)
     }
 
-    async fn poll(&self, receipt: &JobReceipt) -> Result<JobStatus<Voice>, ModelError> {
-        self.poll_with_headers(receipt, &HeaderMap::new()).await
+    fn supports_poll_headers(&self) -> bool {
+        true
     }
 
-    async fn poll_with_headers(
+    async fn poll(
         &self,
         receipt: &JobReceipt,
         headers: &HeaderMap,

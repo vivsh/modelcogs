@@ -6,6 +6,8 @@ macro_rules! audio_job_client {
     (
         client: $client:ident, backend: $backend:ident, erased: $erased:ident,
         request: $request:ty, submitted: $submitted:ty, output: $output:ty,
+        operation: $operation:expr,
+        $(check: $check:path, check_poll: $check_poll:path,)?
         #[doc = $validate_doc:literal]
         validate: $validate:path $(,)?
     ) => {
@@ -45,10 +47,15 @@ macro_rules! audio_job_client {
                 if let Err(error) = $erased::validate(self, request) {
                     return Box::pin(async move { Err(error) });
                 }
-                match headers {
-                    Some(h) => Box::pin($backend::submit_with_headers(self, request, h)),
-                    None => Box::pin($backend::submit(self, request)),
-                }
+                Box::pin(async move {
+                    let headers = $crate::provider_call::backend_headers(headers, || $backend::supports_submit_headers(self))?;
+                    let result = $backend::submit(self, request, &headers).await?;
+                    if let $crate::Submission::Queued(receipt) = &result {
+                        receipt.check(&$operation).map_err($crate::jobs::submit_error)?;
+                    }
+                    $($check(request, &result)?;)?
+                    Ok(result)
+                })
             }
 
             fn poll<'a>(
@@ -56,10 +63,13 @@ macro_rules! audio_job_client {
                 receipt: &'a $crate::JobReceipt,
                 headers: Option<&'a ::http::HeaderMap>,
             ) -> ErasedFuture<'a, Result<$crate::JobStatus<$output>, $crate::ModelError>> {
-                match headers {
-                    Some(h) => Box::pin($backend::poll_with_headers(self, receipt, h)),
-                    None => Box::pin($backend::poll(self, receipt)),
-                }
+                Box::pin(async move {
+                    receipt.check(&$operation)?;
+                    let headers = $crate::provider_call::backend_headers(headers, || $backend::supports_poll_headers(self))?;
+                    let result = $backend::poll(self, receipt, &headers).await?;
+                    $($check_poll(receipt, &result)?;)?
+                    Ok(result)
+                })
             }
         }
 
@@ -138,36 +148,45 @@ macro_rules! audio_job_client {
                 self.inner.supports_webhook_url()
             }
 
-            async fn submit_with_headers(
+            fn supports_submit_headers(&self) -> bool { true }
+
+            async fn submit(
                 &self,
                 request: &$request,
                 headers: &::http::HeaderMap,
             ) -> Result<$submitted, $crate::ModelError> {
+                if headers.is_empty() {
+                $client::submit(self, request).await
+
+                } else {
                 $crate::ProviderCall::from_headers(self, headers)?
                     .submit(request)
                     .await
+
+                }
             }
 
-            async fn poll_with_headers(
-                &self,
-                receipt: &$crate::JobReceipt,
-                headers: &::http::HeaderMap,
-            ) -> Result<$crate::JobStatus<$output>, $crate::ModelError> {
-                $crate::ProviderCall::from_headers(self, headers)?
-                    .poll(receipt)
-                    .await
-            }
-
-            async fn submit(&self, request: &$request) -> Result<$submitted, $crate::ModelError> {
-                $client::submit(self, request).await
-            }
+            fn supports_poll_headers(&self) -> bool { true }
 
             async fn poll(
                 &self,
                 receipt: &$crate::JobReceipt,
+                headers: &::http::HeaderMap,
             ) -> Result<$crate::JobStatus<$output>, $crate::ModelError> {
+                if headers.is_empty() {
                 $client::poll(self, receipt).await
+
+                } else {
+                $crate::ProviderCall::from_headers(self, headers)?
+                    .poll(receipt)
+                    .await
+
+                }
             }
+
+
+
+
         }
     };
 }

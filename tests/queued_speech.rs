@@ -5,7 +5,7 @@ mod http;
 use http::{json as reply, serve};
 use modelcogs::{
     ErrorKind, JobReceipt, JobStatus, Submission,
-    audio::tts::{TtsClient, TtsOptions, TtsRequest},
+    audio::speech::{SpeechClient, SpeechOptions, SpeechRequest},
 };
 use serde_json::json;
 
@@ -14,8 +14,8 @@ fn acknowledgement() -> (u16, &'static str, String) {
         json!({"request_id":"job","status_url":"BASE/fal-ai/kokoro/requests/job/status","response_url":"BASE/fal-ai/kokoro/requests/job"}),
     )
 }
-async fn client(base: &str) -> TtsClient {
-    TtsOptions::default().create(&format!("fal:///fal-ai/kokoro/american-english?base_url={base}&api_key_env=MODELCOGS_SPEECH_FIXTURE_KEY")).await.unwrap()
+async fn client(base: &str) -> SpeechClient {
+    SpeechOptions::default().create(&format!("fal:///fal-ai/kokoro/american-english?base_url={base}&api_key_env=MODELCOGS_SPEECH_FIXTURE_KEY")).await.unwrap()
 }
 /// Isolates the synthetic credential from concurrently running tests.
 fn isolated(name: &str) -> bool {
@@ -51,11 +51,7 @@ async fn restores_tts_receipt() {
         (200, "audio/wav", "wave".into()),
     ]);
     let first = client(&base).await;
-    let Submission::Queued(job) = first
-        .submit(&TtsRequest::new("Hello".into()))
-        .await
-        .unwrap()
-    else {
+    let Submission::Queued(job) = first.submit(&SpeechRequest::new("Hello")).await.unwrap() else {
         panic!("expected receipt")
     };
     let saved = serde_json::to_vec(&job).unwrap();
@@ -106,7 +102,7 @@ async fn distinguishes_check_download_and_remote_failure() {
         ),
     ]);
     let tts = client(&base).await;
-    let input = TtsRequest::new("one".into());
+    let input = SpeechRequest::new("one");
     let Submission::Queued(job) = tts.submit(&input).await.unwrap() else {
         panic!("expected receipt")
     };
@@ -140,7 +136,7 @@ async fn lost_acknowledgement() {
     let (base, calls) = serve(vec![(0, "", "".into())]);
     let error = client(&base)
         .await
-        .submit(&TtsRequest::new("one".into()))
+        .submit(&SpeechRequest::new("one"))
         .await
         .unwrap_err();
     assert_eq!(error.kind(), ErrorKind::AcceptanceUnknown);

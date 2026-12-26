@@ -23,11 +23,18 @@ pub trait MusicBackend: Send + Sync {
     fn submit(
         &self,
         request: &MusicRequest,
+        _headers: &::http::HeaderMap,
     ) -> impl Future<Output = Result<Submission<AudioResponse>, ModelError>> + Send;
+
+    /// Whether submit accepts caller-supplied HTTP headers.
+    fn supports_submit_headers(&self) -> bool {
+        false
+    }
     /// Checks the receipt once. A failed check leaves the receipt available for another attempt.
     fn poll(
         &self,
         _receipt: &JobReceipt,
+        _headers: &::http::HeaderMap,
     ) -> impl Future<Output = Result<JobStatus<AudioResponse>, ModelError>> + Send {
         async {
             Err(ModelError::new(
@@ -36,21 +43,10 @@ pub trait MusicBackend: Send + Sync {
             ))
         }
     }
-    /// Performs `submit` with validated headers on its selected HTTP request. Unsupported by default.
-    fn submit_with_headers(
-        &self,
-        _request: &MusicRequest,
-        _headers: &::http::HeaderMap,
-    ) -> impl Future<Output = Result<Submission<AudioResponse>, ModelError>> + Send {
-        async { Err(crate::provider_call::unsupported()) }
-    }
-    /// Performs `poll` with validated headers on its selected HTTP request. Unsupported by default.
-    fn poll_with_headers(
-        &self,
-        _receipt: &JobReceipt,
-        _headers: &::http::HeaderMap,
-    ) -> impl Future<Output = Result<JobStatus<AudioResponse>, ModelError>> + Send {
-        async { Err(crate::provider_call::unsupported()) }
+
+    /// Whether poll accepts caller-supplied HTTP headers.
+    fn supports_poll_headers(&self) -> bool {
+        false
     }
 }
 
@@ -74,6 +70,38 @@ fn validate_request<B: MusicBackend>(
 crate::audio::dispatch::audio_job_client! {
     client: MusicClient, backend: MusicBackend, erased: ErasedMusicBackend,
     request: MusicRequest, submitted: Submission<AudioResponse>, output: AudioResponse,
+    operation: crate::JobOperation::Music { count: None },
+    check: check_submission, check_poll: check_poll,
     /// Checks the bound model, portable controls and callback locally. Submission enforces the same checks.
     validate: validate_request,
+}
+
+/// Checks the result or preserves the required count for a later poll.
+fn check_submission(
+    request: &MusicRequest,
+    result: &Submission<AudioResponse>,
+) -> Result<(), ModelError> {
+    if let Submission::Complete(output) = result {
+        output.check_output(request.settings().count(), "music generation")?;
+    } else if let Submission::Queued(receipt) = result
+        && let crate::JobOperation::Music { count } = receipt.operation()
+        && *count != request.settings().count()
+    {
+        return Err(ModelError::new(
+            crate::ErrorKind::AcceptanceUnknown,
+            "music acknowledgement does not preserve the requested track count",
+        )
+        .with_job_receipt(receipt.clone()));
+    }
+    Ok(())
+}
+
+/// Applies the output count retained when the job was acknowledged.
+fn check_poll(receipt: &JobReceipt, status: &JobStatus<AudioResponse>) -> Result<(), ModelError> {
+    if let (crate::JobOperation::Music { count }, JobStatus::Succeeded(audio)) =
+        (receipt.operation(), status)
+    {
+        audio.check_output(*count, "music generation")?;
+    }
+    Ok(())
 }

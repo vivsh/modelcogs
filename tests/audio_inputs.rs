@@ -10,7 +10,7 @@ use modelcogs::audio::{
     },
     sound::{SoundOptions, SoundRequest, SoundTranslator},
     speech::{SpeechInput, SpeechOptions, SpeechRequest, SpeechTranslator},
-    stt::{SttRequest, SttSettings, SttTranslator},
+    transcription::{TranscriptionRequest, TranscriptionSettings, TranscriptionTranslator},
     voice::Voice,
 };
 use modelcogs::registry::{InputFields, Translator};
@@ -55,15 +55,13 @@ fn map<R>(translator: &impl Translator<R>, req: &R) -> Result<Value, ModelError>
 }
 
 #[test]
-fn legacy_audio_requests_restore_exactly() {
-    let speech = json!({"input":"hello","voice":null,"format":null,"language":null,"instructions":null,"provider_config":null});
+fn audio_requests_restore_exactly() {
+    let speech = json!({"input":{"type":"text_to_speech","text":"hello"},"voice":null,"format":null,"language":null,"instructions":null,"provider_config":null});
     let restored: SpeechRequest = serde_json::from_value(speech.clone()).unwrap();
     assert!(matches!(restored.input(),SpeechInput::TextToSpeech{text} if text=="hello"));
     assert_eq!(serde_json::to_value(restored).unwrap(), speech);
-    let music =
-        json!({"prompt":"jazz","duration_seconds":null,"instrumental":null,"provider_config":null});
-    let sound =
-        json!({"prompt":"rain","duration_seconds":null,"looped":null,"provider_config":null});
+    let music = json!({"prompt":"jazz","provider_config":null});
+    let sound = json!({"prompt":"rain","provider_config":null});
     let m: MusicRequest = serde_json::from_value(music.clone()).unwrap();
     let s: SoundRequest = serde_json::from_value(sound.clone()).unwrap();
     assert!(matches!(m.input(), AudioInput::TextToAudio));
@@ -102,7 +100,7 @@ async fn registered_audio_roles_and_references_reach_queue() {
         )
         .unwrap();
     let speech = registry
-        .speech(&route(&base, "studio/speech/v1"), SpeechOptions::default())
+        .speech_with(&route(&base, "studio/speech/v1"), SpeechOptions::default())
         .await
         .unwrap();
     let source = SpeechRequest::new(SpeechInput::SpeechToSpeech {
@@ -118,10 +116,10 @@ async fn registered_audio_roles_and_references_reach_queue() {
         json!({"source":"https://media.example/spoken.wav","target":"speaker"})
     );
     let sound = registry
-        .sound(&route(&base, "studio/sound/v1"), SoundOptions::default())
+        .sound_with(&route(&base, "studio/sound/v1"), SoundOptions::default())
         .await
         .unwrap();
-    let request = SoundRequest::new("Distant rain".into())
+    let request = SoundRequest::new("Distant rain")
         .with_input(AudioInput::AudioToAudio {
             audio: audio("original"),
         })
@@ -138,10 +136,10 @@ async fn registered_audio_roles_and_references_reach_queue() {
         json!({"description":"Distant rain","source":"https://media.example/original.wav","guides":["https://media.example/first.wav","https://media.example/second.wav"]})
     );
     let music = registry
-        .music(&route(&base, "studio/music/v1"), MusicOptions::default())
+        .music_with(&route(&base, "studio/music/v1"), MusicOptions::default())
         .await
         .unwrap();
-    let request = MusicRequest::new("A lullaby".into())
+    let request = MusicRequest::new("A lullaby")
         .with_lyrics(
             "पहली पंक्ति
 दूसरी पंक्ति",
@@ -163,7 +161,7 @@ async fn registered_audio_roles_and_references_reach_queue() {
 
 #[test]
 fn translators_preserve_controls_and_reject_unsupported_roles() {
-    let music = MusicRequest::new("Jazz".into())
+    let music = MusicRequest::new("Jazz")
         .with_settings(MusicSettings::default().with_duration(MusicDuration::MaxSeconds(30.0)));
     assert_eq!(
         map(
@@ -182,7 +180,7 @@ fn translators_preserve_controls_and_reject_unsupported_roles() {
         .unwrap(),
         json!({"text":"Jazz","limit":30.0})
     );
-    let hint = MusicRequest::new("Jazz".into()).with_settings(
+    let hint = MusicRequest::new("Jazz").with_settings(
         MusicSettings::default().with_duration(MusicDuration::PromptHintSeconds(8.0)),
     );
     assert!(
@@ -198,7 +196,7 @@ fn translators_preserve_controls_and_reject_unsupported_roles() {
     assert_eq!(
         map(
             &MusicTranslator::generate("text").with_lyrics("lyrics"),
-            &MusicRequest::new("Jazz".into())
+            &MusicRequest::new("Jazz")
                 .with_lyrics("Hi")
                 .with_instrumental(true)
         )
@@ -214,7 +212,7 @@ fn translators_preserve_controls_and_reject_unsupported_roles() {
             .with_instrumental("instrumental_only")
             .translate(
                 "fixture",
-                &MusicRequest::new("Jazz".into()).with_lyrics("Hi"),
+                &MusicRequest::new("Jazz").with_lyrics("Hi"),
                 &mut fields
             )
             .unwrap_err()
@@ -224,7 +222,7 @@ fn translators_preserve_controls_and_reject_unsupported_roles() {
     assert_eq!(
         map(
             &SoundTranslator::generate("prompt"),
-            &SoundRequest::new("effect".into()).with_reference(audio("guide"))
+            &SoundRequest::new("effect").with_reference(audio("guide"))
         )
         .unwrap_err()
         .kind(),
@@ -242,11 +240,14 @@ fn translators_preserve_controls_and_reject_unsupported_roles() {
             .kind(),
         ErrorKind::Validation
     );
-    let stt = SttRequest::new("audio/wav".into(), b"abc".to_vec())
-        .with_settings(SttSettings::default().with_language("hi"));
+    let stt = TranscriptionRequest::new(modelcogs::audio::generation::AudioData::Bytes {
+        mime_type: "audio/wav".into(),
+        data: b"abc".to_vec(),
+    })
+    .with_settings(TranscriptionSettings::default().with_language("hi"));
     assert_eq!(
         map(
-            &SttTranslator::transcribe("recording").with_language("language"),
+            &TranscriptionTranslator::transcribe("recording").with_language("language"),
             &stt
         )
         .unwrap(),
@@ -266,8 +267,8 @@ async fn unsupported_and_conflicting_inputs_fail_before_dispatch() {
         .await
         .unwrap();
     for req in [
-        MusicRequest::new("Jazz".into()).with_reference(audio("reference")),
-        MusicRequest::new("Jazz".into()).with_lyrics("words"),
+        MusicRequest::new("Jazz").with_reference(audio("reference")),
+        MusicRequest::new("Jazz").with_lyrics("words"),
     ] {
         assert_eq!(
             plain.validate(&req).unwrap_err().kind(),
@@ -282,7 +283,7 @@ async fn unsupported_and_conflicting_inputs_fail_before_dispatch() {
         .create(&route(&base, "minimax/music-3"))
         .await
         .unwrap();
-    let conflict = MusicRequest::new("Jazz".into())
+    let conflict = MusicRequest::new("Jazz")
         .with_lyrics("words")
         .with_provider_config(json!({"lyrics":"native"}));
     assert_eq!(
@@ -314,14 +315,14 @@ async fn built_in_typed_lyrics_reach_minimax() {
         .create(&route(&base, "minimax/music-3"))
         .await
         .unwrap();
-    let request = MusicRequest::new("Soft guitar".into()).with_lyrics(
+    let request = MusicRequest::new("Soft guitar").with_lyrics(
         "One
 Two",
     );
     let Submission::Queued(job) = client.submit(&request).await.unwrap() else {
         panic!("expected receipt")
     };
-    assert_eq!(job.provider_model, "minimax/music-3");
+    assert_eq!(job.provider_model(), "minimax/music-3");
     assert_eq!(
         body(&wires.try_recv().unwrap())["lyrics"],
         "One
@@ -331,7 +332,11 @@ Two"
 
 struct DirectMusic;
 impl MusicBackend for DirectMusic {
-    async fn submit(&self, _: &MusicRequest) -> Result<Submission<AudioResponse>, ModelError> {
+    async fn submit(
+        &self,
+        _: &MusicRequest,
+        _headers: &::http::HeaderMap,
+    ) -> Result<Submission<AudioResponse>, ModelError> {
         Ok(Submission::Complete(AudioResponse::new(audio("finished"))))
     }
 }
@@ -339,10 +344,7 @@ impl MusicBackend for DirectMusic {
 async fn direct_music_uses_the_common_submission_contract() {
     let client = MusicClient::from_backend(DirectMusic);
     assert!(matches!(
-        client
-            .submit(&MusicRequest::new("Music".into()))
-            .await
-            .unwrap(),
+        client.submit(&MusicRequest::new("Music")).await.unwrap(),
         Submission::Complete(_)
     ));
     let job = JobReceipt::new(
@@ -350,7 +352,8 @@ async fn direct_music_uses_the_common_submission_contract() {
         modelcogs::Provider::Fal,
         "model".into(),
         modelcogs::JobOperation::Music { count: None },
-    );
+    )
+    .unwrap();
     assert_eq!(
         client.poll(&job).await.unwrap_err().kind(),
         ErrorKind::UnsupportedCapability
@@ -361,7 +364,7 @@ async fn direct_music_uses_the_common_submission_contract() {
 #[test]
 fn single_reference_and_edit_preserve_their_roles() {
     let mapper = MusicTranslator::generate("prompt").with_audio_reference("reference_audio_url");
-    let request = MusicRequest::new("Create a song".into()).with_reference(audio("guide"));
+    let request = MusicRequest::new("Create a song").with_reference(audio("guide"));
     assert_eq!(
         map(&mapper, &request).unwrap(),
         json!({"prompt":"Create a song","reference_audio_url":"https://media.example/guide.wav"})
@@ -372,7 +375,7 @@ fn single_reference_and_edit_preserve_their_roles() {
             .kind(),
         ErrorKind::UnsupportedCapability
     );
-    let effect = SoundRequest::new("Thunder".into()).with_input(AudioInput::AudioToAudio {
+    let effect = SoundRequest::new("Thunder").with_input(AudioInput::AudioToAudio {
         audio: audio("recorded"),
     });
     assert_eq!(

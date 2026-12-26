@@ -1,8 +1,8 @@
 //! Opt-in public-client tests for installed local models; no downloads or real tool side effects.
 use modelcogs::llm::{
-    ErrorKind, LlmOptions, LlmOutput, LlmResponse, Message, Role, ThinkingLevel, ToolChoice,
-    ToolDefinition,
+    LlmOptions, LlmOutput, LlmResponse, Message, Role, ToolChoice, ToolDefinition,
 };
+use modelcogs::{ErrorKind, ThinkingLevel};
 use serde_json::json;
 use std::time::{Duration, Instant};
 
@@ -49,8 +49,8 @@ async fn qwen_small_required_tool_has_explicit_outcome() {
 
 /// Supplies one harmless synthetic lookup tool, with no actual external execution.
 fn options(choice: ToolChoice) -> LlmOptions {
-    LlmOptions::default().with_temperature(0.0).with_thinking(Some(ThinkingLevel::Off))
-        .with_max_output_tokens(512).with_tool_choice(choice).with_tools(vec![{  ToolDefinition::new("lookup_code".into(), "Look up the code for a label. Always use this tool to look up codes.".into(), json!({"type":"object","properties":{"label":{"type":"string"}},"required":["label"]})) }])
+    LlmOptions::default().with_temperature(0.0).with_thinking(ThinkingLevel::Off)
+        .with_max_output_tokens(512).with_tool_choice(choice).with_tools(vec![{  ToolDefinition::new("lookup_code", "Look up the code for a label. Always use this tool to look up codes.", json!({"type":"object","properties":{"label":{"type":"string"}},"required":["label"]})) }])
 }
 
 fn url(model: &str) -> String {
@@ -101,7 +101,7 @@ async fn roundtrip(model: &str, final_choice: ToolChoice) {
         .unwrap()
         .unwrap();
     report(model, "json_output", &response, start);
-    assert!(matches!(response.output,LlmOutput::Output(v) if v==json!({"code":"KITE-742"})));
+    assert!(matches!(response.output,LlmOutput::Json(v) if v==json!({"code":"KITE-742"})));
 }
 
 /// Records synthetic results, token usage and finish status without assuming missing reasoning is zero.

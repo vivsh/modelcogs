@@ -1,7 +1,7 @@
 //! Caller-side completion for bounded scripted provider fixtures.
 use super::modelcogs::{
     JobStatus, ModelError, Submission,
-    audio::{stt::*, tts::*, voice::Voice, voice_clone::*, voice_design::*},
+    audio::{speech::*, transcription::*, voice::Voice, voice_clone::*, voice_design::*},
 };
 
 macro_rules! fixture {
@@ -9,12 +9,12 @@ macro_rules! fixture {
         pub(crate) trait $extension: $backend {
             /// Consumes the finite scripted status responses, propagating the original diagnostic.
             async fn $method(&self, request: &$request) -> Result<$response, ModelError> {
-                let receipt = match self.submit(request).await? {
+                let receipt = match self.submit(request, &::http::HeaderMap::new()).await? {
                     Submission::Complete(out) => return Ok(out),
                     Submission::Queued(job) => job,
                 };
                 for _ in 0..8 {
-                    match self.poll(&receipt).await? {
+                    match self.poll(&receipt, &::http::HeaderMap::new()).await? {
                         JobStatus::Succeeded(out) => return Ok(out),
                         JobStatus::Failed(error) => return Err(error),
                         JobStatus::Running { .. } | JobStatus::Queued { .. } => {}
@@ -28,17 +28,17 @@ macro_rules! fixture {
 }
 fixture!(
     SpeechFixture,
-    TtsBackend,
+    SpeechBackend,
     finish_speech,
-    TtsRequest,
-    TtsResponse
+    SpeechRequest,
+    SpeechResponse
 );
 fixture!(
     TranscriptionFixture,
-    SttBackend,
+    TranscriptionBackend,
     finish_transcription,
-    SttRequest,
-    SttResponse
+    TranscriptionRequest,
+    TranscriptionResponse
 );
 fixture!(
     DesignFixture,

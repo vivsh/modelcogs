@@ -1,5 +1,7 @@
 //! Public batch construction and execution contracts.
-use modelcogs::embeddings::{EmbedRequest, EmbeddingBackend, EmbeddingClient, EmbeddingOptions};
+use modelcogs::embeddings::{
+    EmbeddingBackend, EmbeddingClient, EmbeddingOptions, EmbeddingRequest,
+};
 use modelcogs::registry::{ProviderFactory, ProviderRegistry};
 use modelcogs::{ModelError, ModelUrl};
 
@@ -16,12 +18,12 @@ async fn openai_batch_through_registry() {
     let url = format!("openai:///test?api_key_env=USER&base_url={endpoint}");
     let registry = crate::catalog_fixture::registry();
     let client = registry
-        .embeddings(&url, EmbeddingOptions::default())
+        .embeddings_with(&url, EmbeddingOptions::default())
         .await
         .unwrap();
     assert!(requests.try_recv().is_err());
     drop(registry);
-    let request = EmbedRequest::batch(["first".into(), "second".into()]);
+    let request = EmbeddingRequest::batch(["first", "second"]);
     fn assert_send<T: Send>(_: &T) {}
     let future = client.embed(&request);
     assert_send(&future);
@@ -40,9 +42,10 @@ struct Backend;
 impl EmbeddingBackend for Backend {
     async fn embed(
         &self,
-        request: &EmbedRequest,
-    ) -> Result<modelcogs::embeddings::EmbedResponse, ModelError> {
-        Ok(modelcogs::embeddings::EmbedResponse::new(
+        request: &EmbeddingRequest,
+        _headers: &::http::HeaderMap,
+    ) -> Result<modelcogs::embeddings::EmbeddingResponse, ModelError> {
+        Ok(modelcogs::embeddings::EmbeddingResponse::new(
             modelcogs::Provider::External("acme".into()),
             request.input.iter().map(|_| vec![1.]).collect(),
         ))
@@ -80,13 +83,13 @@ async fn external_backend_survives_registry() {
         .with_embeddings_factory(modelcogs::Provider::External("acme".into()), Factory)
         .unwrap();
     let client = registry
-        .embeddings("acme:///model", EmbeddingOptions::default())
+        .embeddings_with("acme:///model", EmbeddingOptions::default())
         .await
         .unwrap();
     drop(registry);
     assert_eq!(
         client
-            .embed(&EmbedRequest::new("hello"))
+            .embed(&EmbeddingRequest::new("hello"))
             .await
             .unwrap()
             .embeddings,
@@ -105,7 +108,7 @@ async fn openai_native_defaults_and_dimensions() {
         ))
         .await
         .unwrap();
-    let request = EmbedRequest::new("hello")
+    let request = EmbeddingRequest::new("hello")
         .with_output_dimensionality(2)
         .with_provider_config(serde_json::json!({"user":"request"}));
     client.embed(&request).await.unwrap();
@@ -132,7 +135,7 @@ async fn fastembed_can_be_overridden_without_loading_a_session() {
         .with_max_length(64)
         .with_intra_threads(2);
     let error = registry
-        .embeddings(
+        .embeddings_with(
             "fastembed:///fixture",
             EmbeddingOptions::default().with_fastembed(setup),
         )

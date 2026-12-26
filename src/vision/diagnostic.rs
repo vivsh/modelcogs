@@ -5,8 +5,10 @@ use std::io;
 pub enum LocalStage {
     /// Loading or validating model and image data.
     Validation,
-    /// Preparing input tensors or executing a model.
-    Render,
+    /// Preparing input pixels or tensors.
+    Preprocessing,
+    /// Running the model or interpreting its output.
+    Inference,
 }
 /// Machine-readable cause of a local failure.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -57,4 +59,23 @@ pub(crate) fn invalid(op: &'static str, reason: &str) -> ModelError {
 pub(crate) fn io_error(op: &'static str, stage: LocalStage, e: io::Error) -> ModelError {
     VisionDiagnostic::new(stage, LocalIssue::Io(e.kind(), e.raw_os_error()))
         .error(op, format!("{stage:?} I/O failed: {e}"))
+}
+
+/// Applies the same confidence bound before running any local backend.
+#[cfg(any(
+    feature = "local-face-detection",
+    feature = "local-pose",
+    feature = "local-object-detection"
+))]
+pub(super) fn validate_score(
+    score: Option<f32>,
+    operation: &'static str,
+) -> Result<(), ModelError> {
+    if score.is_some_and(|score| !(0.0..=1.0).contains(&score)) {
+        return Err(invalid(
+            operation,
+            "confidence must be between zero and one",
+        ));
+    }
+    Ok(())
 }

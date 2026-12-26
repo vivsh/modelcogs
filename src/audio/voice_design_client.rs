@@ -1,5 +1,5 @@
 use super::*;
-use crate::{JobReceipt, JobStatus, Submission};
+use crate::{JobOperation, JobReceipt, JobStatus, Submission};
 use std::{future::Future, pin::Pin};
 /// Model-bound provider operations with borrowing, Send futures.
 pub trait VoiceDesignBackend: Send + Sync {
@@ -15,11 +15,18 @@ pub trait VoiceDesignBackend: Send + Sync {
     fn submit(
         &self,
         request: &VoiceDesignRequest,
+        _headers: &::http::HeaderMap,
     ) -> impl Future<Output = Result<Submission<VoiceDesignResponse>, ModelError>> + Send;
+
+    /// Whether submit accepts caller-supplied HTTP headers.
+    fn supports_submit_headers(&self) -> bool {
+        false
+    }
     /// Checks the receipt once. A failed check leaves the receipt available for another attempt.
     fn poll(
         &self,
         _receipt: &JobReceipt,
+        _headers: &::http::HeaderMap,
     ) -> impl Future<Output = Result<JobStatus<VoiceDesignResponse>, ModelError>> + Send {
         async {
             Err(ModelError::new(
@@ -28,12 +35,18 @@ pub trait VoiceDesignBackend: Send + Sync {
             ))
         }
     }
+
+    /// Whether poll accepts caller-supplied HTTP headers.
+    fn supports_poll_headers(&self) -> bool {
+        false
+    }
     /// Explicitly registers a preview with providers that support registration.
     fn register_voice(
         &self,
         _preview: &VoicePreview,
         _name: &str,
         _provider_config: Option<&Value>,
+        _headers: &::http::HeaderMap,
     ) -> impl Future<Output = Result<Voice, ModelError>> + Send {
         async {
             Err(ModelError::new(
@@ -42,31 +55,10 @@ pub trait VoiceDesignBackend: Send + Sync {
             ))
         }
     }
-    /// Performs `submit` with validated headers on its selected HTTP request. Unsupported by default.
-    fn submit_with_headers(
-        &self,
-        _request: &VoiceDesignRequest,
-        _headers: &::http::HeaderMap,
-    ) -> impl Future<Output = Result<Submission<VoiceDesignResponse>, ModelError>> + Send {
-        async { Err(crate::provider_call::unsupported()) }
-    }
-    /// Performs `poll` with validated headers on its selected HTTP request. Unsupported by default.
-    fn poll_with_headers(
-        &self,
-        _receipt: &JobReceipt,
-        _headers: &::http::HeaderMap,
-    ) -> impl Future<Output = Result<JobStatus<VoiceDesignResponse>, ModelError>> + Send {
-        async { Err(crate::provider_call::unsupported()) }
-    }
-    /// Performs `register_voice` with validated headers on its selected HTTP request. Unsupported by default.
-    fn register_voice_with_headers(
-        &self,
-        _preview: &VoicePreview,
-        _name: &str,
-        _provider_config: Option<&Value>,
-        _headers: &::http::HeaderMap,
-    ) -> impl Future<Output = Result<Voice, ModelError>> + Send {
-        async { Err(crate::provider_call::unsupported()) }
+
+    /// Whether register_voice accepts caller-supplied HTTP headers.
+    fn supports_register_voice_headers(&self) -> bool {
+        false
     }
 }
 type ErasedFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -109,24 +101,38 @@ impl<B: VoiceDesignBackend> ErasedVoiceDesignBackend for B {
         if let Err(error) = ErasedVoiceDesignBackend::validate(self, request) {
             return Box::pin(async move { Err(error) });
         }
-        match headers {
-            Some(headers) => Box::pin(VoiceDesignBackend::submit_with_headers(
-                self, request, headers,
-            )),
-            None => Box::pin(VoiceDesignBackend::submit(self, request)),
-        }
+        Box::pin(async move {
+            let headers = crate::provider_call::backend_headers(headers, || {
+                VoiceDesignBackend::supports_submit_headers(self)
+            })?;
+            let outcome = VoiceDesignBackend::submit(self, request, &headers).await?;
+            if let Submission::Complete(response) = &outcome {
+                check_previews(response)?;
+            }
+            if let Submission::Queued(receipt) = &outcome {
+                receipt
+                    .check(&JobOperation::VoiceDesign { transcript: None })
+                    .map_err(crate::jobs::submit_error)?;
+            }
+            Ok(outcome)
+        })
     }
     fn poll<'a>(
         &'a self,
         receipt: &'a JobReceipt,
         headers: Option<&'a ::http::HeaderMap>,
     ) -> ErasedFuture<'a, Result<JobStatus<VoiceDesignResponse>, ModelError>> {
-        match headers {
-            Some(headers) => Box::pin(VoiceDesignBackend::poll_with_headers(
-                self, receipt, headers,
-            )),
-            None => Box::pin(VoiceDesignBackend::poll(self, receipt)),
-        }
+        Box::pin(async move {
+            let headers = crate::provider_call::backend_headers(headers, || {
+                VoiceDesignBackend::supports_poll_headers(self)
+            })?;
+            receipt.check(&JobOperation::VoiceDesign { transcript: None })?;
+            let status = VoiceDesignBackend::poll(self, receipt, &headers).await?;
+            if let JobStatus::Succeeded(response) = &status {
+                check_previews(response)?;
+            }
+            Ok(status)
+        })
     }
     fn register_voice<'a>(
         &'a self,
@@ -135,21 +141,12 @@ impl<B: VoiceDesignBackend> ErasedVoiceDesignBackend for B {
         provider_config: Option<&'a Value>,
         headers: Option<&'a ::http::HeaderMap>,
     ) -> ErasedFuture<'a, Result<Voice, ModelError>> {
-        match headers {
-            Some(headers) => Box::pin(VoiceDesignBackend::register_voice_with_headers(
-                self,
-                preview,
-                name,
-                provider_config,
-                headers,
-            )),
-            None => Box::pin(VoiceDesignBackend::register_voice(
-                self,
-                preview,
-                name,
-                provider_config,
-            )),
-        }
+        Box::pin(async move {
+            let headers = crate::provider_call::backend_headers(headers, || {
+                VoiceDesignBackend::supports_register_voice_headers(self)
+            })?;
+            VoiceDesignBackend::register_voice(self, preview, name, provider_config, &headers).await
+        })
     }
 }
 /// Owned model-bound capability handle.
@@ -249,54 +246,81 @@ impl VoiceDesignBackend for VoiceDesignClient {
     fn supports_webhook_url(&self) -> bool {
         self.inner.supports_webhook_url()
     }
-    async fn submit_with_headers(
-        &self,
-        request: &VoiceDesignRequest,
-        headers: &::http::HeaderMap,
-    ) -> Result<Submission<VoiceDesignResponse>, ModelError> {
-        crate::ProviderCall::from_headers(self, headers)?
-            .submit(request)
-            .await
-    }
-    async fn poll_with_headers(
-        &self,
-        receipt: &JobReceipt,
-        headers: &::http::HeaderMap,
-    ) -> Result<JobStatus<VoiceDesignResponse>, ModelError> {
-        crate::ProviderCall::from_headers(self, headers)?
-            .poll(receipt)
-            .await
-    }
-    async fn register_voice_with_headers(
-        &self,
-        preview: &VoicePreview,
-        name: &str,
-        provider_config: Option<&Value>,
-        headers: &::http::HeaderMap,
-    ) -> Result<Voice, ModelError> {
-        crate::ProviderCall::from_headers(self, headers)?
-            .register_voice(preview, name, provider_config)
-            .await
+    fn supports_submit_headers(&self) -> bool {
+        true
     }
 
     async fn submit(
         &self,
         request: &VoiceDesignRequest,
+        headers: &::http::HeaderMap,
     ) -> Result<Submission<VoiceDesignResponse>, ModelError> {
-        VoiceDesignClient::submit(self, request).await
+        if headers.is_empty() {
+            VoiceDesignClient::submit(self, request).await
+        } else {
+            crate::ProviderCall::from_headers(self, headers)?
+                .submit(request)
+                .await
+        }
     }
+    fn supports_poll_headers(&self) -> bool {
+        true
+    }
+
     async fn poll(
         &self,
         receipt: &JobReceipt,
+        headers: &::http::HeaderMap,
     ) -> Result<JobStatus<VoiceDesignResponse>, ModelError> {
-        VoiceDesignClient::poll(self, receipt).await
+        if headers.is_empty() {
+            VoiceDesignClient::poll(self, receipt).await
+        } else {
+            crate::ProviderCall::from_headers(self, headers)?
+                .poll(receipt)
+                .await
+        }
     }
+    fn supports_register_voice_headers(&self) -> bool {
+        true
+    }
+
     async fn register_voice(
         &self,
         preview: &VoicePreview,
         name: &str,
         provider_config: Option<&Value>,
+        headers: &::http::HeaderMap,
     ) -> Result<Voice, ModelError> {
-        VoiceDesignClient::register_voice(self, preview, name, provider_config).await
+        if headers.is_empty() {
+            VoiceDesignClient::register_voice(self, preview, name, provider_config).await
+        } else {
+            crate::ProviderCall::from_headers(self, headers)?
+                .register_voice(preview, name, provider_config)
+                .await
+        }
     }
+}
+
+/// Requires usable previews for both a direct result and a recovered job.
+fn check_previews(response: &VoiceDesignResponse) -> Result<(), ModelError> {
+    use crate::core::media;
+    let checked = if response.previews.is_empty() {
+        Err(ModelError::new(
+            crate::ErrorKind::InvalidResponse,
+            "voice preview result is empty",
+        ))
+    } else {
+        response
+            .previews
+            .iter()
+            .try_for_each(|preview| media::audio(preview.sample.audio(), true).map(drop))
+    };
+    checked.map_err(|error| {
+        media::output_error(
+            error,
+            response,
+            response.raw_metadata.as_ref(),
+            "voice design",
+        )
+    })
 }

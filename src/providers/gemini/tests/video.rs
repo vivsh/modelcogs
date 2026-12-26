@@ -35,7 +35,7 @@ fn success(id: &str) -> Value {
 
 fn text() -> VideoRequest {
     VideoRequest::new(
-        "A bluebird flies through a quiet garden.".into(),
+        "A bluebird flies through a quiet garden.",
         crate::video::VideoInput::TextToVideo,
     )
 }
@@ -93,7 +93,12 @@ async fn routes_models_and_retains_operation_receipts() {
         let client = crate::providers::create_video_client(&url(&base, model), options())
             .await
             .unwrap();
-        let job = client.submit(&text()).await.unwrap();
+        let job = client
+            .submit(&text())
+            .await
+            .unwrap()
+            .into_receipt()
+            .expect("video is queued");
         assert_eq!(job.id, id);
         assert_eq!(job.provider, Provider::Gemini);
         assert_eq!(job.provider_model, model);
@@ -115,15 +120,24 @@ async fn maps_inline_frames_and_excludes_local_verification_settings() {
         json!({"parameters":{"resolution":"720p"}, "webhook_signing_secret_env":"TEST_SECRET"}),
     );
     let request = VideoRequest::new(
-        "Animate this bird.".into(),
+        "Animate this bird.",
         crate::video::VideoInput::ImageToVideo {
             start_image: image(),
-            end_image: Some(image()),
+            end_image: Some(ImageData::Bytes {
+                mime_type: "image/png".into(),
+                data: b"\x89PNG\r\n\x1a\n".to_vec(),
+            }),
         },
     )
     .with_provider_config(json!({"parameters":{"resolution":"1080p", "durationSeconds":8}}));
     let original = request.clone();
-    client(&base, options).await.submit(&request).await.unwrap();
+    client(&base, options)
+        .await
+        .submit(&request)
+        .await
+        .unwrap()
+        .into_receipt()
+        .expect("video is queued");
     assert_eq!(
         serde_json::to_value(&request).unwrap(),
         serde_json::to_value(original).unwrap()
@@ -188,9 +202,9 @@ async fn unsupported_inputs_never_send_requests() {
     let (base, requests) = serve(vec![]);
     let client = client(&base, options()).await;
     let requests_to_reject = [
-        text().with_webhook_url("https://example.test/hooks".into()),
+        text().with_webhook_url("https://example.test/hooks"),
         VideoRequest::new(
-            "Animate".into(),
+            "Animate",
             crate::video::VideoInput::ImageToVideo {
                 start_image: ImageData::Url {
                     url: "https://example.test/image.png".into(),
@@ -199,7 +213,7 @@ async fn unsupported_inputs_never_send_requests() {
             },
         ),
         VideoRequest::new(
-            "Native".into(),
+            "Native",
             crate::video::VideoInput::Native { payload: json!({}) },
         ),
     ];
@@ -209,7 +223,15 @@ async fn unsupported_inputs_never_send_requests() {
             ErrorKind::UnsupportedCapability
         );
     }
-    assert!(client.submit(&VideoRequest::default()).await.is_err());
+    assert!(
+        client
+            .submit(&VideoRequest::new(
+                "",
+                crate::video::VideoInput::TextToVideo
+            ))
+            .await
+            .is_err()
+    );
     assert_eq!(requests.try_iter().count(), 0);
 }
 
@@ -228,12 +250,15 @@ async fn rejects_operation_routing_injection_without_http() {
     ] {
         assert_eq!(
             client
-                .poll(&JobReceipt::new(
-                    id.into(),
-                    Provider::Gemini,
-                    MODEL.into(),
-                    JobOperation::Video
-                ))
+                .poll(
+                    &JobReceipt::new(
+                        id.into(),
+                        Provider::Gemini,
+                        MODEL.into(),
+                        JobOperation::Video
+                    )
+                    .unwrap()
+                )
                 .await
                 .unwrap_err()
                 .kind(),
@@ -253,12 +278,15 @@ async fn maps_remote_failures_and_filtered_output() {
         let (base, requests) = serve(vec![(200, raw)]);
         let client = client(&base, options()).await;
         let JobStatus::Failed(error) = client
-            .poll(&JobReceipt::new(
-                ID.into(),
-                Provider::Gemini,
-                MODEL.into(),
-                JobOperation::Video,
-            ))
+            .poll(
+                &JobReceipt::new(
+                    ID.into(),
+                    Provider::Gemini,
+                    MODEL.into(),
+                    JobOperation::Video,
+                )
+                .unwrap(),
+            )
             .await
             .unwrap()
         else {
@@ -287,12 +315,15 @@ async fn rejects_malformed_and_contradictory_operations() {
         let (base, requests) = serve(vec![(200, raw)]);
         let error = client(&base, options())
             .await
-            .poll(&JobReceipt::new(
-                ID.into(),
-                Provider::Gemini,
-                MODEL.into(),
-                JobOperation::Video,
-            ))
+            .poll(
+                &JobReceipt::new(
+                    ID.into(),
+                    Provider::Gemini,
+                    MODEL.into(),
+                    JobOperation::Video,
+                )
+                .unwrap(),
+            )
             .await
             .unwrap_err();
         assert_eq!(error.http_status(), Some(200));
@@ -348,7 +379,7 @@ async fn custom_inline_image_constraints_are_enforced_before_http() {
         .unwrap();
     let request = |mime: &str, data: &str| {
         VideoRequest::new(
-            "animate".into(),
+            "animate",
             crate::video::VideoInput::ImageToVideo {
                 start_image: ImageData::Base64 {
                     mime_type: mime.into(),
@@ -366,7 +397,12 @@ async fn custom_inline_image_constraints_are_enforced_before_http() {
             .is_err()
     );
     assert!(requests.try_recv().is_err());
-    client.submit(&request("image/webp", "YWJj")).await.unwrap();
+    client
+        .submit(&request("image/webp", "YWJj"))
+        .await
+        .unwrap()
+        .into_receipt()
+        .expect("video is queued");
     let call = requests.recv().unwrap();
     let payload: Value = serde_json::from_str(call.split_once("\r\n\r\n").unwrap().1).unwrap();
     assert_eq!(

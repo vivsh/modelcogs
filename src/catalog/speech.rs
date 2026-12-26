@@ -1,8 +1,5 @@
 //! Composable speech validation and native request mappings.
-use crate::audio::{
-    tts::{TtsFormat, TtsRequest},
-    voice::VoiceData,
-};
+use crate::audio::{generation::AudioFormat, speech::SpeechRequest, voice::VoiceData};
 use crate::registry::{FieldPath, InputFields};
 use crate::{ErrorKind, ModelError};
 use serde::{Deserialize, Serialize};
@@ -25,7 +22,7 @@ pub struct SpeechFormats {
     /// Native encoding field.
     pub field: FieldPath,
     /// Portable encodings and their exact native values.
-    pub values: Vec<(TtsFormat, String)>,
+    pub values: Vec<(AudioFormat, String)>,
 }
 /// Reusable speech output controls.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -40,7 +37,7 @@ impl SpeechControls {
     pub(crate) fn check_native(
         &self,
         defaults: Option<&Value>,
-        request: &TtsRequest,
+        request: &SpeechRequest,
     ) -> Result<(), ModelError> {
         if let Some(speed) = &self.speed
             && request.settings().speed().is_some()
@@ -56,7 +53,7 @@ impl SpeechControls {
     }
     pub(crate) fn apply(
         &self,
-        request: &TtsRequest,
+        request: &SpeechRequest,
         payload: &mut Map<String, Value>,
     ) -> Result<(), ModelError> {
         let settings = request.settings();
@@ -194,7 +191,7 @@ impl FalSpeechMapping {
     }
     pub(crate) fn condition(
         &self,
-        request: &TtsRequest,
+        request: &SpeechRequest,
         payload: &mut Map<String, Value>,
         validation_only: bool,
     ) -> Result<(), ModelError> {
@@ -283,7 +280,7 @@ impl FalSpeechMapping {
     }
     fn apply_direction(
         &self,
-        request: &TtsRequest,
+        request: &SpeechRequest,
         payload: &mut Map<String, Value>,
     ) -> Result<(), ModelError> {
         let direction = &self.direction;
@@ -353,9 +350,9 @@ pub struct NativeSpeechMapping {
     /// Default preset voice, if supported.
     pub default_voice: Option<String>,
     /// Portable formats delivered by the fixed provider envelope.
-    pub output_formats: Vec<TtsFormat>,
+    pub output_formats: Vec<AudioFormat>,
     /// Portable encodings selected by a provider query parameter.
-    pub query_formats: Vec<(TtsFormat, String)>,
+    pub query_formats: Vec<(AudioFormat, String)>,
     /// Native output encoding labels accepted by that envelope.
     pub legacy_formats: Vec<String>,
     /// Default native output encoding.

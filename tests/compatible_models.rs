@@ -50,7 +50,7 @@ async fn portable_images_switch_by_locator() {
             "fal:///blackforestlabs/flux-3/klein/edit-image",
         )
         .unwrap();
-    let plan = ImageRequest::new("Place the subject in the setting".into())
+    let plan = ImageRequest::new("Place the subject in the setting")
         .with_settings(ImageSettings::default().with_canvas(Canvas::exact(1536, 1024)));
     let url = "https://assets.example/subject.png";
     let refs = [
@@ -75,7 +75,7 @@ async fn portable_images_switch_by_locator() {
         };
         let (base, calls) = serve(vec![reply(output)]);
         let client = registry
-            .image(
+            .image_with(
                 &endpoint(route, &base),
                 ImageOptions::default().with_provider_config(json!({"seed":8})),
             )
@@ -91,7 +91,7 @@ async fn portable_images_switch_by_locator() {
             client
                 .with_provider_header("X-Work", "image")
                 .unwrap()
-                .generate_image(&request)
+                .generate_and_wait(&request)
                 .await
                 .unwrap()
                 .images
@@ -128,7 +128,7 @@ async fn portable_images_fail_before_transport() {
     }
     let (base, calls) = serve(vec![reply(json!({}))]);
     let registry = crate::catalog_fixture::registry();
-    let plan = ImageRequest::new("Paint a landscape".into())
+    let plan = ImageRequest::new("Paint a landscape")
         .with_settings(ImageSettings::default().with_canvas(Canvas::exact(1536, 1024)));
     for (route, config, count, kind) in [
         (
@@ -175,7 +175,7 @@ async fn portable_images_fail_before_transport() {
         ),
     ] {
         let client = registry
-            .image(
+            .image_with(
                 &endpoint(route, &base),
                 ImageOptions::default().with_provider_config(config),
             )
@@ -189,12 +189,12 @@ async fn portable_images_fail_before_transport() {
             count
         ]);
         assert_eq!(
-            client.generate_image(&request).await.unwrap_err().kind(),
+            client.generate_and_wait(&request).await.unwrap_err().kind(),
             kind
         );
     }
     let client = registry
-        .image(
+        .image_with(
             &endpoint("openrouter:///qwen/qwen-image-3-pro", &base),
             ImageOptions::default(),
         )
@@ -240,14 +240,19 @@ async fn square_only_image_backend_checks_its_own_contract() {
             }
             Ok(())
         }
-        async fn generate_image(
+        async fn generate_and_wait(
             &self,
             _: &ImageRequest,
+            _headers: &::http::HeaderMap,
         ) -> Result<ImageResponse, modelcogs::ModelError> {
-            Ok(ImageResponse::default())
+            Ok(ImageResponse::new(vec![
+                modelcogs::images::ImageData::Url {
+                    url: "https://media.example/square.png".into(),
+                },
+            ]))
         }
     }
-    let legacy = json!({"prompt":"landscape","size":null,"provider_config":null});
+    let legacy = json!({"prompt":"landscape","provider_config":null});
     let request: ImageRequest = serde_json::from_value(legacy.clone()).unwrap();
     assert_eq!(serde_json::to_value(&request).unwrap(), legacy);
     let client = ImageClient::from_backend(Square);
@@ -258,12 +263,12 @@ async fn square_only_image_backend_checks_its_own_contract() {
         ErrorKind::UnsupportedCapability
     );
     assert_eq!(
-        client.generate_image(&request).await.unwrap_err().kind(),
+        client.generate_and_wait(&request).await.unwrap_err().kind(),
         ErrorKind::UnsupportedCapability
     );
     let request =
         request.with_settings(ImageSettings::default().with_canvas(Canvas::exact(1024, 1024)));
-    client.generate_image(&request).await.unwrap();
+    client.generate_and_wait(&request).await.unwrap();
 }
 
 /// A declared Music endpoint submits once and resumes on its own routes after restoring a receipt.
@@ -284,30 +289,30 @@ async fn music_uses_target_routes_and_reference_contract() {
         .with_fixture_model(target, reference)
         .unwrap();
     let client = registry
-        .music(&locator, MusicOptions::default())
+        .music_with(&locator, MusicOptions::default())
         .await
         .unwrap();
     drop(registry);
-    let invalid = MusicRequest::new("jazz".into()).with_provider_config(json!({"seed": 42}));
+    let invalid = MusicRequest::new("jazz").with_provider_config(json!({"seed": 42}));
     assert_eq!(
         client.submit(&invalid).await.unwrap_err().kind(),
         ErrorKind::Validation
     );
-    let request = MusicRequest::new("jazz".into())
+    let request = MusicRequest::new("jazz")
         .with_duration_seconds(18.0)
-        .with_webhook_url("https://hooks.example/finished".into());
+        .with_webhook_url("https://hooks.example/finished");
     let modelcogs::Submission::Queued(receipt) = client.submit(&request).await.unwrap() else {
         panic!("expected queued music")
     };
     drop(client);
-    assert_eq!(receipt.provider_model, "example/music/v3");
+    assert_eq!(receipt.provider_model(), "example/music/v3");
     let receipt: JobReceipt =
         serde_json::from_slice(&serde_json::to_vec(&receipt).unwrap()).unwrap();
     let registry = crate::catalog_fixture::registry()
         .with_fixture_model(target, reference)
         .unwrap();
     let reference_client = registry
-        .music(&endpoint(reference, &base), MusicOptions::default())
+        .music_with(&endpoint(reference, &base), MusicOptions::default())
         .await
         .unwrap();
     assert_eq!(
@@ -315,7 +320,7 @@ async fn music_uses_target_routes_and_reference_contract() {
         ErrorKind::Validation
     );
     let client = registry
-        .music(&locator, MusicOptions::default())
+        .music_with(&locator, MusicOptions::default())
         .await
         .unwrap();
     assert!(matches!(
@@ -351,7 +356,7 @@ fn catalogue_model_bindings_reject_invalid_declarations() {
 /// A reference is checked by the chosen capability, and registry declarations stay local.
 #[tokio::test]
 async fn incompatible_reference_fails_before_credentials_or_transport() {
-    use modelcogs::audio::tts::TtsOptions;
+    use modelcogs::audio::speech::SpeechOptions;
 
     let route = "fal:///example/music/v3";
     let registry = crate::catalog_fixture::registry()
@@ -359,7 +364,7 @@ async fn incompatible_reference_fails_before_credentials_or_transport() {
         .unwrap();
     let errors = [
         registry
-            .tts(route, TtsOptions::default())
+            .speech_with(route, SpeechOptions::default())
             .await
             .err()
             .unwrap(),
@@ -375,7 +380,7 @@ async fn incompatible_reference_fails_before_credentials_or_transport() {
 async fn openai_speech_sends_the_target_model() {
     use modelcogs::Submission;
     use modelcogs::audio::{
-        tts::{TtsOptions, TtsRequest},
+        speech::{SpeechOptions, SpeechRequest},
         voice::Voice,
     };
 
@@ -388,10 +393,10 @@ async fn openai_speech_sends_the_target_model() {
         .with_fixture_model(target, "openai:///tts-1")
         .unwrap();
     let client = registry
-        .tts(&endpoint(target, &base), TtsOptions::default())
+        .speech_with(&endpoint(target, &base), SpeechOptions::default())
         .await
         .unwrap();
-    let request = TtsRequest::new("hello".into()).with_voice(Voice::id("openai", "alloy"));
+    let request = SpeechRequest::new("hello").with_voice(Voice::id("openai", "alloy"));
     let Submission::Complete(response) = client.submit(&request).await.unwrap() else {
         panic!("expected direct audio");
     };
@@ -425,11 +430,14 @@ async fn gemini_image_uses_reference_size_rules() {
         .unwrap();
     let locator = endpoint("gemini:///models/image-next", &base);
     let client = registry
-        .image(&locator, ImageOptions::default())
+        .image_with(&locator, ImageOptions::default())
         .await
         .unwrap();
-    let request = ImageRequest::new("A quiet garden".into()).with_size("512".into());
-    let image = client.generate_image(&request).await.unwrap();
+    let request =
+        ImageRequest::new("A quiet garden").with_canvas(modelcogs::images::Canvas::NativeSize {
+            label: "512".into(),
+        });
+    let image = client.generate_and_wait(&request).await.unwrap();
     assert_eq!(image.images.len(), 1);
     let request = calls.try_recv().unwrap();
     assert!(request.starts_with("POST /models/image-next:generateContent "));
@@ -461,13 +469,18 @@ async fn gemini_video_binds_receipts_to_actual_model() {
         .with_fixture_model(target, "gemini:///veo-3.1-fast-generate-preview")
         .unwrap();
     let client = registry
-        .video(&endpoint(target, &base), VideoOptions::default())
+        .video_with(&endpoint(target, &base), VideoOptions::default())
         .await
         .unwrap();
-    let request = VideoRequest::new("A quiet garden".into(), VideoInput::TextToVideo);
-    let job = client.submit(&request).await.unwrap();
-    assert_eq!(job.id, id);
-    assert_eq!(job.provider_model, "video-next");
+    let request = VideoRequest::new("A quiet garden", VideoInput::TextToVideo);
+    let job = client
+        .submit(&request)
+        .await
+        .unwrap()
+        .into_receipt()
+        .expect("video is queued");
+    assert_eq!(job.id(), id);
+    assert_eq!(job.provider_model(), "video-next");
     assert!(matches!(
         client.poll(&job).await.unwrap(),
         JobStatus::Succeeded(_)
@@ -498,22 +511,26 @@ async fn gemini_llm_uses_reference_output_policy() {
         .unwrap();
     let locator = format!("{target}?api_key_env=MODELCOGS_COMPATIBLE_MODEL_TEST_KEY");
     let options = LlmOptions::default().with_tools(vec![ToolDefinition::new(
-        "lookup".into(),
-        "Lookup".into(),
+        "lookup",
+        "Lookup",
         json!({"type":"object"}),
     )]);
     let incompatible = options.clone().with_response_format(ResponseFormat::Json);
-    let err = registry.llm(&locator, incompatible).await.err().unwrap();
+    let err = registry
+        .llm_with(&locator, incompatible)
+        .await
+        .err()
+        .unwrap();
     assert_eq!(err.kind(), ErrorKind::UnsupportedCapability);
     let options = options.with_output_schema(json!({"type":"string"}));
     let reference_client = registry
-        .llm(
+        .llm_with(
             &format!("{reference}?api_key_env=MODELCOGS_COMPATIBLE_MODEL_TEST_KEY"),
             options.clone(),
         )
         .await
         .unwrap();
-    let client = registry.llm(&locator, options).await.unwrap();
+    let client = registry.llm_with(&locator, options).await.unwrap();
     assert_eq!(client.model_url().model(), "gemini-9-fixture");
     let history = [Message::user("hello")];
     assert_eq!(
@@ -532,7 +549,7 @@ async fn portable_output_controls_switch_by_locator() {
     if !fixture("portable_output_controls_switch_by_locator") {
         return;
     }
-    let request = ImageRequest::new("portrait".into()).with_settings(
+    let request = ImageRequest::new("portrait").with_settings(
         ImageSettings::default()
             .with_canvas(Canvas::aspect_ratio(8, 6))
             .with_count(2)
@@ -573,7 +590,7 @@ async fn portable_output_controls_switch_by_locator() {
             .await
             .unwrap();
         client.validate(&request).unwrap();
-        let response = client.generate_image(&request).await.unwrap();
+        let response = client.generate_and_wait(&request).await.unwrap();
         assert_eq!(response.images.len(), 2);
         let sent = body(&calls.try_recv().unwrap());
         assert_eq!(sent[key], ratio);
@@ -596,10 +613,11 @@ async fn masked_image_roles_survive_restore() {
     }
     let url = "https://asset.example/source.png";
     let mask = "https://asset.example/mask.png";
-    let request = ImageRequest::new("replace the cup".into()).with_masked_edit(
-        ImageData::Url { url: url.into() },
-        ImageData::Url { url: mask.into() },
-    );
+    let request =
+        ImageRequest::new("replace the cup").with_masked_edit(modelcogs::images::MaskedEdit {
+            source: ImageData::Url { url: url.into() },
+            mask: ImageData::Url { url: mask.into() },
+        });
     let request: ImageRequest =
         serde_json::from_value(serde_json::to_value(request).unwrap()).unwrap();
     let (base, calls) = serve(vec![reply(json!({"images":[{"url":url}]}))]);
@@ -607,7 +625,7 @@ async fn masked_image_roles_survive_restore() {
         .with_fixture_model("fal:///example/edit-next", "fal:///openai/gpt-image-2/edit")
         .unwrap();
     let client = registry
-        .image(
+        .image_with(
             &endpoint("fal:///example/edit-next", &base),
             ImageOptions::default(),
         )
@@ -616,7 +634,7 @@ async fn masked_image_roles_survive_restore() {
     client
         .with_provider_header("x-work", "mask")
         .unwrap()
-        .generate_image(&request)
+        .generate_and_wait(&request)
         .await
         .unwrap();
     let wire = calls.try_recv().unwrap();
@@ -637,14 +655,17 @@ async fn image_controls_fail_locally() {
         return;
     }
     let (base, calls) = serve(vec![reply(json!({}))]);
-    let request = ImageRequest::new("paint".into());
+    let request = ImageRequest::new("paint");
     let settings = ImageSettings::default();
     let source = ImageData::Url {
         url: "https://asset.example/source.png".into(),
     };
     let masked = request
         .clone()
-        .with_masked_edit(source.clone(), source.clone());
+        .with_masked_edit(modelcogs::images::MaskedEdit {
+            source: source.clone(),
+            mask: source.clone(),
+        });
     let count = |n| {
         request
             .clone()
@@ -673,7 +694,7 @@ async fn image_controls_fail_locally() {
         (flux, ratio(17, 2), json!({}), Unsupported),
         (
             flux,
-            ratio(1, 1).with_size("1K".into()),
+            ratio(1, 1).with_provider_config(json!({"image_size":"square_hd"})),
             json!({}),
             Validation,
         ),
@@ -721,7 +742,7 @@ async fn image_controls_fail_locally() {
             .unwrap();
         assert_eq!(client.validate(&req).unwrap_err().kind(), kind, "{model}");
         assert_eq!(
-            client.generate_image(&req).await.unwrap_err().kind(),
+            client.generate_and_wait(&req).await.unwrap_err().kind(),
             kind,
             "{model}"
         );
@@ -741,7 +762,7 @@ async fn gemini_inline_image_references_and_ratio() {
     let (base, calls) = serve(vec![reply(
         json!({"candidates":[{"finishReason":"STOP","content":{"parts":[reply_part]}}]}),
     )]);
-    let request = ImageRequest::new("compose".into())
+    let request = ImageRequest::new("compose")
         .with_references([
             ImageData::Base64 {
                 mime_type: "image/png".into(),
@@ -762,7 +783,7 @@ async fn gemini_inline_image_references_and_ratio() {
         .create(&endpoint("gemini:///gemini-3.1-flash-image", &base))
         .await
         .unwrap();
-    client.generate_image(&request).await.unwrap();
+    client.generate_and_wait(&request).await.unwrap();
     let sent = body(&calls.try_recv().unwrap());
     assert_eq!(
         sent["generationConfig"]["imageConfig"],
@@ -790,9 +811,8 @@ async fn incomplete_image_batch_is_terminal() {
         .create(&endpoint(model, &base))
         .await
         .unwrap();
-    let request =
-        ImageRequest::new("two".into()).with_settings(ImageSettings::default().with_count(2));
-    let error = client.generate_image(&request).await.unwrap_err();
+    let request = ImageRequest::new("two").with_settings(ImageSettings::default().with_count(2));
+    let error = client.generate_and_wait(&request).await.unwrap_err();
     assert_eq!(error.kind(), ErrorKind::InvalidResponse);
     assert_eq!(calls.try_iter().count(), 1);
 }
@@ -806,8 +826,8 @@ async fn portable_image_encoding_is_checked() {
     }
     let route = "fal:///blackforestlabs/flux-3/klein/text-to-image";
     for (format, wire_name) in [(ImageFormat::Jpeg, "jpeg"), (ImageFormat::WebP, "webp")] {
-        let request = ImageRequest::new("fox".into())
-            .with_settings(ImageSettings::default().with_format(format));
+        let request =
+            ImageRequest::new("fox").with_settings(ImageSettings::default().with_format(format));
         let saved = serde_json::to_value(&request).unwrap();
         assert_eq!(saved["settings"]["format"], wire_name);
         let request = serde_json::from_value(saved).unwrap();
@@ -820,7 +840,7 @@ async fn portable_image_encoding_is_checked() {
         let error = client
             .with_provider_header("x-work", "format")
             .unwrap()
-            .generate_image(&request)
+            .generate_and_wait(&request)
             .await
             .unwrap_err();
         assert_eq!(error.kind(), ErrorKind::InvalidResponse);
@@ -842,7 +862,7 @@ async fn portable_video_switches_by_locator() {
         data: data.into(),
     };
     let request = VideoRequest::new(
-        "Follow the boat".into(),
+        "Follow the boat",
         VideoInput::ImageToVideo {
             start_image: image("YQ=="),
             end_image: Some(image("Yg==")),
@@ -879,7 +899,7 @@ async fn portable_video_switches_by_locator() {
         };
         let (base, calls) = serve(vec![reply(acknowledged)]);
         let client = registry
-            .video(
+            .video_with(
                 &endpoint(route, &base),
                 VideoOptions::default().with_provider_config(options),
             )
@@ -891,8 +911,10 @@ async fn portable_video_switches_by_locator() {
             .unwrap()
             .submit(&request)
             .await
-            .unwrap();
-        assert_eq!(receipt.provider_model, model);
+            .unwrap()
+            .into_receipt()
+            .expect("video is queued");
+        assert_eq!(receipt.provider_model(), model);
         let wire = calls.try_recv().unwrap();
         assert!(wire.to_ascii_lowercase().contains("x-work: portable-video"));
         let sent = body(&wire);
@@ -957,11 +979,9 @@ async fn portable_video_keeps_reference_order() {
         VideoReference::Video(VideoData::Url { url: b.into() }),
         VideoReference::Image(ImageData::Url { url: c.into() }),
     ];
-    let request = VideoRequest::new(
-        "Use the references in order".into(),
-        VideoInput::ReferenceToVideo { references: refs },
-    )
-    .with_provider_config(json!({"seed":47}));
+    let request = VideoRequest::new("Use the references in order", VideoInput::ReferenceToVideo)
+        .with_references(refs)
+        .with_provider_config(json!({"seed":47}));
     let restored = serde_json::from_value(serde_json::to_value(&request).unwrap()).unwrap();
     for route in [
         "openrouter:///bytedance/seedance-2.0",
@@ -974,7 +994,7 @@ async fn portable_video_keeps_reference_order() {
             .create(&endpoint(route, &base))
             .await
             .unwrap();
-        client.submit(&restored).await.unwrap();
+        let _ = client.submit(&restored).await.unwrap();
         let sent = body(&calls.try_recv().unwrap());
         assert_eq!(
             sent["input_references"],
@@ -1003,12 +1023,8 @@ async fn portable_video_image_guidance() {
             data: s.into(),
         })
     });
-    let request = VideoRequest::new(
-        "Match the lighting".into(),
-        VideoInput::ReferenceToVideo {
-            references: images.into(),
-        },
-    );
+    let request = VideoRequest::new("Match the lighting", VideoInput::ReferenceToVideo)
+        .with_references(images);
     for (model, acknowledged, is_fal) in [
         (
             "fal:///bytedance/seedance-2.5/us/reference-to-video",
@@ -1026,7 +1042,7 @@ async fn portable_video_image_guidance() {
             .create(&endpoint(model, &base))
             .await
             .unwrap();
-        client.submit(&request).await.unwrap();
+        let _ = client.submit(&request).await.unwrap();
         let sent = body(&calls.try_recv().unwrap());
         if is_fal {
             assert_eq!(
@@ -1098,15 +1114,16 @@ async fn portable_video_rejects_incompatible_media() {
     };
     let frames = |end| {
         VideoRequest::new(
-            "Pan".into(),
+            "Pan",
             VideoInput::ImageToVideo {
                 start_image: image.clone(),
                 end_image: end,
             },
         )
     };
-    let refs =
-        |references| VideoRequest::new("Pan".into(), VideoInput::ReferenceToVideo { references });
+    let refs = |references| {
+        VideoRequest::new("Pan", VideoInput::ReferenceToVideo).with_references(references)
+    };
     let mixed = refs(vec![
         VideoReference::Image(image.clone()),
         VideoReference::Video(VideoData::Url {
@@ -1154,7 +1171,7 @@ async fn portable_video_fails_before_transport() {
     if !fixture("portable_video_fails_before_transport") {
         return;
     }
-    let text = VideoRequest::new("Pan slowly".into(), VideoInput::TextToVideo);
+    let text = VideoRequest::new("Pan slowly", VideoInput::TextToVideo);
     let duration = |s| {
         text.clone()
             .with_settings(VideoSettings::default().with_duration_seconds(s))
@@ -1208,25 +1225,26 @@ async fn portable_video_fails_before_transport() {
 #[tokio::test]
 async fn portable_tts_switches_by_locator() {
     use modelcogs::audio::{
-        tts::{TtsFormat, TtsOptions, TtsRequest, TtsSettings},
+        generation::AudioFormat,
+        speech::{SpeechOptions, SpeechRequest, SpeechSettings},
         voice::Voice,
     };
     if !fixture("portable_tts_switches_by_locator") {
         return;
     }
-    let request = TtsRequest::new("The last train leaves at nine.".into())
+    let request = SpeechRequest::new("The last train leaves at nine.")
         .with_voice(Voice::id("fal/minimax/speech-2.8-hd", "Wise_Woman"))
         .with_settings(
-            TtsSettings::default()
+            SpeechSettings::default()
                 .with_speed(0.9)
-                .with_format(TtsFormat::Mp3),
+                .with_format(AudioFormat::Mp3),
         )
         .with_provider_config(json!({"voice_setting":{"emotion":"sad"}}))
-        .with_webhook_url("https://app.example/done".into());
-    let restored: TtsRequest =
+        .with_webhook_url("https://app.example/done");
+    let restored: SpeechRequest =
         serde_json::from_slice(&serde_json::to_vec(&request).unwrap()).unwrap();
     let (base, calls) = serve(vec![reply(ack("fal-ai/minimax")); 2]);
-    let options = TtsOptions::default().with_provider_config(
+    let options = SpeechOptions::default().with_provider_config(
         json!({"audio_setting":{"sample_rate":32000},"language_boost":"English"}),
     );
     for name in ["speech-2.8-hd", "speech-2.8-turbo"] {
@@ -1240,7 +1258,7 @@ async fn portable_tts_switches_by_locator() {
         let modelcogs::Submission::Queued(job) = client.submit(&restored).await.unwrap() else {
             panic!("expected a receipt");
         };
-        assert_eq!(job.provider_model, model);
+        assert_eq!(job.provider_model(), model);
         let wire = calls.try_recv().unwrap();
         assert!(wire.starts_with(&format!("POST /{model}?fal_webhook=")));
         assert_eq!(
@@ -1259,16 +1277,19 @@ async fn portable_tts_switches_by_locator() {
 #[tokio::test]
 async fn portable_tts_rejects_before_submission() {
     use ErrorKind::{UnsupportedCapability as Unsupported, Validation};
-    use modelcogs::audio::tts::{TtsFormat, TtsOptions, TtsRequest, TtsSettings};
+    use modelcogs::audio::{
+        generation::AudioFormat,
+        speech::{SpeechOptions, SpeechRequest, SpeechSettings},
+    };
     if !fixture("portable_tts_rejects_before_submission") {
         return;
     }
     let model = "fal:///fal-ai/minimax/speech-2.8-hd";
     let (base, calls) = serve(vec![reply(json!({}))]);
-    let request = || TtsRequest::new("Hello".into());
-    let speed = |s| request().with_settings(TtsSettings::default().with_speed(s));
-    let format = |f| request().with_settings(TtsSettings::default().with_format(f));
-    let language = |l| request().with_settings(TtsSettings::default().with_language(l));
+    let request = || SpeechRequest::new("Hello");
+    let speed = |s| request().with_settings(SpeechSettings::default().with_speed(s));
+    let format = |f| request().with_settings(SpeechSettings::default().with_format(f));
+    let language = |l| request().with_settings(SpeechSettings::default().with_language(l));
     for (route, request, config, kind) in [
         (model, speed(0.0), json!({}), Validation),
         (model, speed(f64::NAN), json!({}), Validation),
@@ -1287,11 +1308,11 @@ async fn portable_tts_rejects_before_submission() {
         ),
         (
             model,
-            format(TtsFormat::Mp3),
+            format(AudioFormat::Mp3),
             json!({"audio_setting":{"format":"flac"}}),
             Validation,
         ),
-        (model, format(TtsFormat::Wav), json!({}), Unsupported),
+        (model, format(AudioFormat::Wav), json!({}), Unsupported),
         (
             model,
             language("hi-IN"),
@@ -1306,7 +1327,7 @@ async fn portable_tts_rejects_before_submission() {
         ),
         (
             model,
-            format(TtsFormat::Mp3).with_format("flac".into()),
+            format(AudioFormat::Mp3).with_native_format("flac"),
             json!({}),
             Validation,
         ),
@@ -1318,7 +1339,7 @@ async fn portable_tts_rejects_before_submission() {
         ),
         (
             "openrouter:///hexgrad/kokoro-82m",
-            format(TtsFormat::Flac),
+            format(AudioFormat::Flac),
             json!({}),
             Unsupported,
         ),
@@ -1329,7 +1350,7 @@ async fn portable_tts_rejects_before_submission() {
             Validation,
         ),
     ] {
-        let client = TtsOptions::default()
+        let client = SpeechOptions::default()
             .with_provider_config(config)
             .create(&endpoint(route, &base))
             .await
@@ -1358,21 +1379,21 @@ async fn portable_tts_rejects_before_submission() {
 /// Previously saved provider-specific presets and language/format overrides keep their original wire behavior.
 #[tokio::test]
 async fn saved_tts_requests_keep_native_formats() {
-    use modelcogs::audio::tts::{TtsOptions, TtsRequest};
+    use modelcogs::audio::speech::{SpeechOptions, SpeechRequest};
     if !fixture("saved_tts_requests_keep_native_formats") {
         return;
     }
-    let saved = json!({"input":"Hello","voice":{"scope":"elevenlabs","data":{"kind":"id","value":"voice123"}},
+    let saved = json!({"input":{"type":"text_to_speech","text":"Hello"},"voice":{"scope":"elevenlabs","data":{"kind":"id","value":"voice123"}},
         "format":"mp3_22050_32","language":null,"instructions":null,"provider_config":{"voice_settings":{"stability":0.4}}});
-    let request: TtsRequest = serde_json::from_value(saved.clone()).unwrap();
+    let request: SpeechRequest = serde_json::from_value(saved.clone()).unwrap();
     assert_eq!(serde_json::to_value(&request).unwrap(), saved);
     assert_eq!(request.format(), Some("mp3_22050_32"));
     let (base, calls) = serve(vec![(200, "audio/mpeg", "audio".into())]);
-    let client = TtsOptions::default()
+    let client = SpeechOptions::default()
         .create(&endpoint("elevenlabs:///eleven_multilingual_v2", &base))
         .await
         .unwrap();
-    client.submit(&request).await.unwrap();
+    let _ = client.submit(&request).await.unwrap();
     let wire = calls.try_recv().unwrap();
     assert!(wire.contains("text-to-speech/voice123?output_format=mp3_22050_32 "));
     assert_eq!(body(&wire)["voice_settings"]["stability"], 0.4);
@@ -1380,10 +1401,10 @@ async fn saved_tts_requests_keep_native_formats() {
     let (base, calls) = serve(vec![reply(
         json!({"candidates":[{"finishReason":"STOP","content":{"parts":[{"inlineData":{"mimeType":"audio/L16;rate=24000","data":"AQI="}}]}}]}),
     )]);
-    let saved = json!({"input":"Hello","language":"hi-IN","format":"pcm","instructions":"Speak softly.",
+    let saved = json!({"input":{"type":"text_to_speech","text":"Hello"},"language":"hi-IN","format":"pcm","instructions":"Speak softly.",
         "provider_config":{"generationConfig":{"speechConfig":{"languageCode":"en-US"}}}});
-    let request: TtsRequest = serde_json::from_value(saved).unwrap();
-    let client = TtsOptions::default()
+    let request: SpeechRequest = serde_json::from_value(saved).unwrap();
+    let client = SpeechOptions::default()
         .create(&endpoint("gemini:///gemini-3.8-flash-tts", &base))
         .await
         .unwrap();
@@ -1405,8 +1426,11 @@ async fn saved_tts_requests_keep_native_formats() {
 /// The shared direct speech adapters send only the native fields for the selected encoding and speed.
 #[tokio::test]
 async fn portable_tts_direct_models() {
-    use modelcogs::audio::tts::{TtsFormat, TtsOptions, TtsRequest, TtsSettings};
     use modelcogs::audio::voice::Voice;
+    use modelcogs::audio::{
+        generation::AudioFormat,
+        speech::{SpeechOptions, SpeechRequest, SpeechSettings},
+    };
     if !fixture("portable_tts_direct_models") {
         return;
     }
@@ -1424,19 +1448,19 @@ async fn portable_tts_direct_models() {
         ),
     ] {
         let (base, calls) = serve(vec![(200, "audio/mpeg", "audio".into())]);
-        let request = TtsRequest::new("Hello".into())
+        let request = SpeechRequest::new("Hello")
             .with_voice(Voice::id(scope, voice))
             .with_settings(
-                TtsSettings::default()
-                    .with_format(TtsFormat::Mp3)
+                SpeechSettings::default()
+                    .with_format(AudioFormat::Mp3)
                     .with_speed(0.9),
             );
-        let client = TtsOptions::default()
+        let client = SpeechOptions::default()
             .create(&endpoint(model, &base))
             .await
             .unwrap();
         client.validate(&request).unwrap();
-        client
+        let _ = client
             .with_provider_header("x-work", "tts")
             .unwrap()
             .submit(&request)
@@ -1459,21 +1483,24 @@ async fn portable_tts_direct_models() {
 /// New language settings reach Gemini and Qwen, with encoding and native delivery options kept distinct.
 #[tokio::test]
 async fn portable_tts_maps_language_and_encoding() {
-    use modelcogs::audio::tts::{TtsFormat, TtsOptions, TtsRequest, TtsSettings};
+    use modelcogs::audio::{
+        generation::AudioFormat,
+        speech::{SpeechOptions, SpeechRequest, SpeechSettings},
+    };
     if !fixture("portable_tts_maps_language_and_encoding") {
         return;
     }
     let (base, calls) = serve(vec![reply(
         json!({"candidates":[{"finishReason":"STOP","content":{"parts":[{"inlineData":{"mimeType":"audio/L16;rate=24000","data":"AQI="}}]}}]}),
     )]);
-    let req = TtsRequest::new("नमस्ते".into())
+    let req = SpeechRequest::new("नमस्ते")
         .with_settings(
-            TtsSettings::default()
+            SpeechSettings::default()
                 .with_language("hi-IN")
-                .with_format(TtsFormat::Wav),
+                .with_format(AudioFormat::Wav),
         )
         .with_provider_config(json!({"generationConfig":{"temperature":0.5}}));
-    let client = TtsOptions::default()
+    let client = SpeechOptions::default()
         .create(&endpoint("gemini:///gemini-3.8-flash-tts", &base))
         .await
         .unwrap();
@@ -1490,15 +1517,15 @@ async fn portable_tts_maps_language_and_encoding() {
 
     let (base, calls) = serve(vec![reply(ack("fal-ai/qwen-3-tts"))]);
     let req =
-        TtsRequest::new("bonjour".into()).with_settings(TtsSettings::default().with_language("fr"));
-    let client = TtsOptions::default()
+        SpeechRequest::new("bonjour").with_settings(SpeechSettings::default().with_language("fr"));
+    let client = SpeechOptions::default()
         .create(&endpoint(
             "fal:///fal-ai/qwen-3-tts/text-to-speech/1.7b",
             &base,
         ))
         .await
         .unwrap();
-    client.submit(&req).await.unwrap();
+    let _ = client.submit(&req).await.unwrap();
     assert_eq!(body(&calls.try_recv().unwrap())["language"], "French");
 }
 
@@ -1510,14 +1537,14 @@ async fn portable_music_switches_by_locator() {
         return;
     }
     let brief = "A quiet piano trio under the station farewell.";
-    let request = MusicRequest::new(brief.into())
+    let request = MusicRequest::new(brief)
         .with_settings(
             MusicSettings::default()
                 .with_duration(MusicDuration::TargetSeconds(30.0))
                 .with_instrumental(true),
         )
         .with_provider_config(json!({"enable_safety_checker":true}))
-        .with_webhook_url("https://app.example/done".into());
+        .with_webhook_url("https://app.example/done");
     let restored: MusicRequest =
         serde_json::from_slice(&serde_json::to_vec(&request).unwrap()).unwrap();
     let options = MusicOptions::default();
@@ -1553,7 +1580,7 @@ async fn portable_music_switches_by_locator() {
         let modelcogs::Submission::Queued(receipt) = client.submit(&restored).await.unwrap() else {
             panic!("expected queued music")
         };
-        assert_eq!(receipt.provider_model, model);
+        assert_eq!(receipt.provider_model(), model);
         let wire = calls.try_recv().unwrap();
         assert!(wire.starts_with(&format!("POST /{model}?fal_webhook=")));
         assert_eq!(body(&wire), expected);
@@ -1574,10 +1601,15 @@ async fn music_timing_contracts_and_saved_requests() {
     if !fixture("music_timing_contracts_and_saved_requests") {
         return;
     }
-    let legacy = json!({"prompt":"jazz", "duration_seconds":30.0, "instrumental":true, "provider_config":null});
+    let legacy = serde_json::to_value(
+        MusicRequest::new("jazz")
+            .with_duration(MusicDuration::ModelDefaultSeconds(30.0))
+            .with_instrumental_hint(true),
+    )
+    .unwrap();
     let saved: MusicRequest = serde_json::from_value(legacy.clone()).unwrap();
     assert_eq!(serde_json::to_value(&saved).unwrap(), legacy);
-    let brief = MusicRequest::new("jazz".into());
+    let brief = MusicRequest::new("jazz");
     let cap = MusicSettings::default().with_duration(MusicDuration::MaxSeconds(30.0));
     let hint = MusicSettings::default().with_duration(MusicDuration::PromptHintSeconds(30.0));
     for (model, queue, request, expected) in [
@@ -1620,7 +1652,7 @@ async fn music_timing_contracts_and_saved_requests() {
             .create(&endpoint(&format!("fal:///{model}"), &base))
             .await
             .unwrap();
-        client
+        let _ = client
             .with_provider_header("X-Work", "score")
             .unwrap()
             .submit(&request)
@@ -1641,7 +1673,7 @@ async fn music_rejects_incompatible_or_duplicate_controls() {
         return;
     }
     let settings = MusicSettings::default();
-    let brief = MusicRequest::new("jazz".into());
+    let brief = MusicRequest::new("jazz");
     let timed = |duration| {
         brief
             .clone()
@@ -1693,10 +1725,14 @@ async fn music_rejects_incompatible_or_duplicate_controls() {
         ),
         (
             eleven,
-            timed(TargetSeconds(30.0)).with_duration_seconds(30.0),
+            timed(TargetSeconds(30.0)).with_duration_seconds(f64::NAN),
             json!({}),
         ),
-        (ace, instrumental.with_instrumental(true), json!({})),
+        (
+            ace,
+            instrumental.with_provider_config(json!({"instrumental":true})),
+            json!({}),
+        ),
     ] {
         check_music_error(
             &endpoint(&format!("fal:///{model}"), &base),
@@ -1743,14 +1779,14 @@ async fn portable_sound_switches_by_locator() {
         return;
     }
     let brief = "Quiet station air and distant ventilation.";
-    let request = SoundRequest::new(brief.into())
+    let request = SoundRequest::new(brief)
         .with_settings(
             SoundSettings::default()
                 .with_duration_seconds(8.0)
                 .with_looped(true),
         )
         .with_provider_config(json!({"prompt_influence":0.45}))
-        .with_webhook_url("https://app.example/done".into());
+        .with_webhook_url("https://app.example/done");
     let restored: SoundRequest =
         serde_json::from_slice(&serde_json::to_vec(&request).unwrap()).unwrap();
     let options = SoundOptions::default()
@@ -1787,7 +1823,7 @@ async fn portable_sound_switches_by_locator() {
             json!({"text":brief,"duration_seconds":8.0,"loop":true,
             "output_format":"mp3_44100_128","enable_safety_checker":true,"prompt_influence":0.45})
         );
-        assert_eq!(receipt.provider_model, model);
+        assert_eq!(receipt.provider_model(), model);
         assert!(matches!(
             client.poll(&receipt).await.unwrap(),
             JobStatus::Succeeded(_)
@@ -1807,7 +1843,7 @@ async fn sound_duration_uses_bound_model_limits() {
         return;
     }
     let effect = |seconds| {
-        SoundRequest::new("Rising wind".into())
+        SoundRequest::new("Rising wind")
             .with_settings(SoundSettings::default().with_duration_seconds(seconds))
     };
     let (base, calls) = serve(vec![reply(ack("elevenlabs/sound-effects"))]);
@@ -1844,14 +1880,14 @@ async fn sound_duration_uses_bound_model_limits() {
     );
     v3.validate(&long).unwrap();
     assert!(calls.try_recv().is_err());
-    v3.submit(&long).await.unwrap();
+    let _ = v3.submit(&long).await.unwrap();
     let wire = calls.try_recv().unwrap();
     assert!(wire.starts_with("POST /elevenlabs/sound-effects/v3 "));
     assert_eq!(body(&wire)["duration_seconds"], 25.0);
     assert!(calls.try_recv().is_err());
 }
 
-/// Saved legacy fields still override native controls; omitted settings defer to native defaults.
+/// Saved native controls override client defaults by field.
 #[tokio::test]
 async fn saved_sound_requests_keep_native_options() {
     use modelcogs::audio::sound::{SoundOptions, SoundRequest, SoundSettings};
@@ -1859,8 +1895,8 @@ async fn saved_sound_requests_keep_native_options() {
     if !fixture("saved_sound_requests_keep_native_options") {
         return;
     }
-    let saved = json!({"prompt":"A latch clicks","duration_seconds":0.7,"looped":false,
-                      "provider_config":{"duration_seconds":11.0,"prompt_influence":0.4}});
+    let saved = json!({"prompt":"A latch clicks",
+                      "provider_config":{"duration_seconds":0.7,"loop":false,"prompt_influence":0.4}});
     let request: SoundRequest = serde_json::from_value(saved.clone()).unwrap();
     assert_eq!(serde_json::to_value(&request).unwrap(), saved);
     let (base, calls) = serve(vec![
@@ -1875,14 +1911,14 @@ async fn saved_sound_requests_keep_native_options() {
         ))
         .await
         .unwrap();
-    client.submit(&request).await.unwrap();
+    let _ = client.submit(&request).await.unwrap();
     assert_eq!(
         body(&calls.try_recv().unwrap()),
         json!({"text":"A latch clicks","duration_seconds":0.7,
         "loop":false,"prompt_influence":0.4,"output_format":"mp3_44100_128"})
     );
-    let request = SoundRequest::new("Rain".into()).with_settings(SoundSettings::default());
-    client.submit(&request).await.unwrap();
+    let request = SoundRequest::new("Rain").with_settings(SoundSettings::default());
+    let _ = client.submit(&request).await.unwrap();
     assert_eq!(
         body(&calls.try_recv().unwrap()),
         json!({"text":"Rain","duration_seconds":2.0,
@@ -1900,7 +1936,7 @@ async fn portable_sound_rejects_ambiguous_controls() {
     }
     let (base, calls) = serve(vec![reply(ack("elevenlabs/sound-effects"))]);
     let url = endpoint("fal:///elevenlabs/sound-effects/v3", &base);
-    let request = SoundRequest::new("Rain".into()).with_settings(
+    let request = SoundRequest::new("Rain").with_settings(
         SoundSettings::default()
             .with_duration_seconds(8.0)
             .with_looped(false),
@@ -1911,8 +1947,8 @@ async fn portable_sound_rejects_ambiguous_controls() {
             json!({}),
             request.clone().with_provider_config(json!({"loop":false})),
         ),
-        (json!({}), request.clone().with_duration_seconds(8.0)),
-        (json!({}), request.with_looped(false)),
+        (json!({}), request.clone().with_duration_seconds(0.0)),
+        (json!({"loop":true}), request.with_looped(false)),
     ] {
         let client = SoundOptions::default()
             .with_provider_config(defaults)
@@ -1951,10 +1987,10 @@ async fn sound_alias_preserves_reference_duration_contract() {
         .with_fixture_model(v3, v2)
         .unwrap();
     let client = registry
-        .sound(&endpoint(v3, "http://127.0.0.1:1"), SoundOptions::default())
+        .sound_with(&endpoint(v3, "http://127.0.0.1:1"), SoundOptions::default())
         .await
         .unwrap();
-    let request = SoundRequest::new("Rain".into())
+    let request = SoundRequest::new("Rain")
         .with_settings(SoundSettings::default().with_duration_seconds(25.0));
     assert_eq!(
         client.validate(&request).unwrap_err().kind(),

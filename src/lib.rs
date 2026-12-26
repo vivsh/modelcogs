@@ -8,7 +8,7 @@
 //!
 //! Extensible requests must use constructors rather than external literals:
 //! ```compile_fail
-//! let request = modelcogs::embeddings::EmbedRequest {
+//! let request = modelcogs::embeddings::EmbeddingRequest {
 //!     input: vec!["hello".into()], ..Default::default()
 //! };
 //! ```
@@ -38,8 +38,7 @@
 /// Speech synthesis, transcription and caller-owned voices.
 pub mod audio;
 pub mod catalog;
-/// Shared errors, locators, provider identity and token usage.
-pub mod core;
+mod core;
 /// Explicit provisioning for checksum-pinned ModelCogs packages.
 #[cfg(feature = "downloads")]
 pub mod downloads;
@@ -72,11 +71,11 @@ pub mod video;
 pub mod vision;
 
 pub use core::{
-    ErrorBody, ErrorKind, GenerationMetadata, ModelError, ModelUrl, Provider, ProviderCost,
-    TokenUsage,
+    CacheControl, ErrorBody, ErrorKind, GenerationMetadata, ModelError, ModelUrl, Provider,
+    ProviderCost, ThinkingLevel, TokenUsage,
 };
 
-pub mod jobs;
+mod jobs;
 pub use jobs::{JobOperation, JobReceipt, JobStatus, Submission};
 
 #[cfg(test)]

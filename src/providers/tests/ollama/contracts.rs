@@ -228,7 +228,7 @@ fn map_response_without_json_mode_returns_string() {
     });
     let mapped = map_response(response, &LlmOptions::default()).unwrap();
     match mapped.output {
-        LlmOutput::Output(Value::String(text)) => assert_eq!(text, "plain text"),
+        LlmOutput::Text(text) => assert_eq!(text, "plain text"),
         _ => panic!("expected string output"),
     }
 }
@@ -252,7 +252,7 @@ fn map_response_repairs_markdown_wrapped_keys_in_json_mode() {
     )
     .unwrap();
     match mapped.output {
-        LlmOutput::Output(Value::Object(output)) => {
+        LlmOutput::Json(Value::Object(output)) => {
             assert_eq!(output.get("progress"), Some(&json!(75)));
         }
         _ => panic!("expected JSON object output"),

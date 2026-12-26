@@ -1,8 +1,6 @@
 //! Local 2D body pose detection for all people in an encoded still image.
 use super::model::{self, ImageTensor};
-use crate::vision::{
-    ExecuteLocal, LocalStage, Rect, codec, diagnostic::invalid, geometry, geometry::iou,
-};
+use crate::vision::{ExecuteLocal, LocalStage, Rect, codec, geometry, geometry::iou};
 use crate::{
     ErrorKind, ModelError, ModelUrl,
     registry::ProviderFactory,
@@ -57,12 +55,6 @@ impl ProviderFactory<BodyPoseOptions> for super::Onnx {
 impl ExecuteLocal<DetectBodyPoses<'_>> for OnnxBodyPose {
     async fn execute(&self, request: DetectBodyPoses<'_>) -> Result<Vec<BodyPose>, ModelError> {
         let min_score = request.min_score().unwrap_or(DEFAULT_SCORE);
-        if !(0.0..=1.0).contains(&min_score) {
-            return Err(invalid(
-                DETECT,
-                "minimum body confidence must be between zero and one",
-            ));
-        }
         let pixels = codec::decode(DETECT, LocalStage::Validation, 0, request.input()).await?;
         let plan = Arc::clone(&self.plan);
         tokio::task::spawn_blocking(move || detect(&plan, pixels, min_score))

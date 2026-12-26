@@ -15,7 +15,7 @@ async fn exact_thinking_wire_mapping() {
     ] {
         let (base, requests) = serve(200, success());
         let client = LlmOptions::default()
-            .with_thinking(level)
+            .with_optional_thinking_for_test(level)
             .create(&format!("ollama:///qwen3:8b?base_url={base}"))
             .await
             .unwrap();
@@ -55,7 +55,7 @@ async fn url_thinking_precedence_reaches_wire() {
     ] {
         let (base, requests) = serve(200, success());
         let client = LlmOptions::default()
-            .with_thinking(programmatic)
+            .with_optional_thinking_for_test(programmatic)
             .create(&format!("ollama:///model?base_url={base}{query}"))
             .await
             .unwrap();
@@ -72,7 +72,7 @@ async fn url_thinking_precedence_reaches_wire() {
 async fn off_with_structured_output() {
     let (base, requests) = serve(200, success());
     let client = LlmOptions::default()
-        .with_thinking(Some(ThinkingLevel::Off))
+        .with_thinking(ThinkingLevel::Off)
         .with_output_schema(json!({"type":"object", "properties":{"name":{"type":"string"}}}))
         .with_max_output_tokens(256)
         .create(&format!("ollama:///granite4.2:3b?base_url={base}"))
@@ -82,7 +82,7 @@ async fn off_with_structured_output() {
         .execute(&[Message::user("Extract Ada's name.")])
         .await
         .unwrap();
-    assert!(matches!(response.output, LlmOutput::Output(ref v) if v == &json!({"name":"Ada"})));
+    assert!(matches!(response.output, LlmOutput::Json(ref v) if v == &json!({"name":"Ada"})));
     let request = requests.try_recv().unwrap();
     let payload: Value = serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
     assert_eq!(payload["reasoning_effort"], "none");
@@ -110,7 +110,7 @@ fn structured_output_preserves_default_and_enabled_selection() {
     ] {
         let enabled = level.as_ref().is_some_and(|v| *v != ThinkingLevel::Off);
         let options = LlmOptions::default()
-            .with_thinking(level)
+            .with_optional_thinking_for_test(level)
             .with_output_schema(json!({"type":"object"}));
         let payload = build_payload("model", &options, &[Message::user("extract")], false);
         assert_eq!(payload.get("response_format").is_none(), enabled);
@@ -130,7 +130,7 @@ async fn unsupported_effort_keeps_provider_error() {
         let body = json!({"error":{"message":"model does not support requested thinking", "code":"unsupported_thinking"}, "request_id":"reject-1"});
         let (base, requests) = serve(400, body.clone());
         let client = LlmOptions::default()
-            .with_thinking(Some(level.clone()))
+            .with_thinking(level.clone())
             .create(&format!("ollama:///model?base_url={base}"))
             .await
             .unwrap();

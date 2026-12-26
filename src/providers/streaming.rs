@@ -16,7 +16,7 @@ pub(super) fn validate(options: &LlmOptions) -> Result<(), ModelError> {
             if config.get(key).is_some() {
                 return Err(ModelError::new(
                     ErrorKind::Validation,
-                    format!("provider_config.{key} is reserved; use execute_stream"),
+                    format!("provider_config.{key} is reserved; use stream"),
                 ));
             }
         }
@@ -128,6 +128,9 @@ fn run<'a>(
             for mut event in events {
                 if let LlmEvent::Completed { response: result } = &mut event {
                     result.provider_request_id = http::request_id(&response, &secrets);
+                    if *url.provider() == crate::Provider::WaveSpeed {
+                        super::openrouter::preserve_wavespeed_correlation(result);
+                    }
                 }
                 let done = matches!(event, LlmEvent::Completed { .. });
                 yield event;

@@ -106,16 +106,22 @@ async fn queries_body_generation_id_behind_gateway() {
     url.base_url = Some(base.clone());
     url.api_key = Some("generation-key".into());
     let client = crate::providers::create_image_client(&url, ImageOptions::default()).unwrap();
-    let request = ImageRequest::new("garden".into());
-    let output = client.generate_image(&request).await.unwrap();
+    let request = ImageRequest::new("garden");
+    let output = client.generate_and_wait(&request).await.unwrap();
     let id = output.provider_request_id().unwrap();
     let cost = fetch(&format!("{base}/billing-events"), id, "billing-key")
         .await
         .unwrap();
     assert_eq!(cost, Some(ProviderCost::new("0.125", "USD").unwrap()));
-    let unidentified = client.generate_image(&request).await.unwrap();
+    let unidentified = client.generate_and_wait(&request).await.unwrap();
     assert_eq!(unidentified.provider_request_id(), None);
-    assert_eq!(unidentified.fetch_provider_cost().await.unwrap(), None);
+    assert_eq!(
+        crate::registry::ProviderRegistry::with_builtin_transports()
+            .fetch_provider_cost(&unidentified)
+            .await
+            .unwrap(),
+        None
+    );
     let wires: Vec<_> = calls.try_iter().collect();
     assert_eq!(wires.len(), 3);
     assert!(wires[1].starts_with("GET /billing-events?request_id=generation-42&limit=2 HTTP/"));

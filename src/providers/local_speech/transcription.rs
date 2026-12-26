@@ -2,7 +2,10 @@
 use super::{decode, failed, invalid, no_request_config, setup, unsupported, worker_failed};
 use crate::{
     ErrorKind, ModelError, ModelUrl, Provider, Submission,
-    audio::stt::{SttBackend, SttClient, SttOptions, SttRequest, SttResponse},
+    audio::transcription::{
+        TranscriptionBackend, TranscriptionClient, TranscriptionOptions, TranscriptionRequest,
+        TranscriptionResponse,
+    },
     downloads::Package,
 };
 use serde_json::{Value, json};
@@ -11,8 +14,8 @@ use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextPar
 
 pub(in crate::providers) async fn transcription(
     url: &ModelUrl,
-    options: SttOptions,
-) -> Result<SttClient, ModelError> {
+    options: TranscriptionOptions,
+) -> Result<TranscriptionClient, ModelError> {
     if !crate::local_models::matches(url, crate::local_models::WHISPER_TURBO) {
         return Err(unsupported(
             Provider::Whisper,
@@ -28,14 +31,14 @@ pub(in crate::providers) async fn transcription(
     let context = tokio::task::spawn_blocking(move || WhisperModel::load(&directory))
         .await
         .map_err(worker_failed)??;
-    Ok(SttClient::from_backend(Backend {
+    Ok(TranscriptionClient::from_backend(Backend {
         model: Arc::new(context),
         threads,
         locator: url.model().to_owned(),
     }))
 }
 
-fn prepare(request: &SttRequest) -> Result<Option<&str>, ModelError> {
+fn prepare(request: &TranscriptionRequest) -> Result<Option<&str>, ModelError> {
     no_request_config(request.provider_config.as_ref())?;
     let Some(language) = request.settings().language() else {
         return Ok(None);
@@ -75,14 +78,18 @@ struct Backend<M> {
     locator: String,
 }
 
-impl<M: Recognizer> SttBackend for Backend<M> {
-    fn validate(&self, request: &SttRequest) -> Result<(), ModelError> {
+impl<M: Recognizer> TranscriptionBackend for Backend<M> {
+    fn validate(&self, request: &TranscriptionRequest) -> Result<(), ModelError> {
         prepare(request)
             .and_then(|_| decode::validate(request.audio()))
             .map_err(|error| error.with_context(Provider::Whisper, "transcribe local speech"))
     }
 
-    async fn submit(&self, request: &SttRequest) -> Result<Submission<SttResponse>, ModelError> {
+    async fn submit(
+        &self,
+        request: &TranscriptionRequest,
+        _headers: &::http::HeaderMap,
+    ) -> Result<Submission<TranscriptionResponse>, ModelError> {
         let language = prepare(request)?.map(str::to_owned);
         let model = Arc::clone(&self.model);
         let audio = request.audio().clone();
@@ -96,7 +103,7 @@ impl<M: Recognizer> SttBackend for Backend<M> {
         .and_then(|result| result)
         .map_err(|error| error.with_context(Provider::Whisper, "transcribe local speech"))?;
         Ok(Submission::Complete(
-            SttResponse::new(recognition.text)
+            TranscriptionResponse::new(recognition.text)
                 .with_provider(Provider::Whisper)
                 .with_provider_model(&self.locator)
                 .with_raw_metadata(recognition.metadata),

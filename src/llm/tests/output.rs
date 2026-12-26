@@ -7,8 +7,8 @@ fn options(schema: serde_json::Value) -> LlmOptions {
     LlmOptions::default()
         .with_output_schema(schema)
         .with_tools(vec![ToolDefinition::new(
-            "lookup".into(),
-            "Synthetic lookup".into(),
+            "lookup",
+            "Synthetic lookup",
             json!({"type":"object"}),
         )])
 }
@@ -66,7 +66,7 @@ fn final_envelopes_restore_original_json_values() {
         (json!({"type":["object","null"]}), json!({"answer":1})),
     ] {
         let response = finish(&options(schema), final_response(json!({"value":value}))).unwrap();
-        assert!(matches!(response.output, LlmOutput::Output(output) if output == value));
+        assert!(matches!(response.output, LlmOutput::Json(output) if output == value));
     }
 }
 
@@ -80,7 +80,7 @@ fn object_output_contract_is_unchanged() {
     assert_eq!(prepared.tools[1].parameters, schema);
     let payload = json!({"value":"keep this field"});
     let response = finish(&original, final_response(payload.clone())).unwrap();
-    assert!(matches!(response.output, LlmOutput::Output(output) if output == payload));
+    assert!(matches!(response.output, LlmOutput::Json(output) if output == payload));
 }
 
 /// Missing, non-object or ambiguous envelopes fail with private provider evidence retained.
@@ -136,7 +136,7 @@ fn wrapped_root_reference_retains_its_contract() {
     assert_eq!(normalized["properties"]["value"], schema["$defs"]["Answer"]);
     let payload = json!({"value":"original object property"});
     let response = finish(&original, final_response(json!({"value":payload}))).unwrap();
-    assert!(matches!(response.output, LlmOutput::Output(output) if output == payload));
+    assert!(matches!(response.output, LlmOutput::Json(output) if output == payload));
     assert_eq!(original.output_schema(), Some(&schema));
 }
 
@@ -155,9 +155,9 @@ fn non_final_responses_are_unchanged() {
     let response = finish(&original, response).unwrap();
     assert!(matches!(response.output, LlmOutput::ToolCalls { calls, .. }
         if calls[0].name == "lookup" && calls[0].args == json!({"query":"test"})));
-    let response = LlmResponse::new(Provider::Gemini, LlmOutput::Output(json!("OK")));
+    let response = LlmResponse::new(Provider::Gemini, LlmOutput::Text("OK".into()));
     let response = finish(&original, response).unwrap();
-    assert!(matches!(response.output, LlmOutput::Output(output) if output == "OK"));
+    assert!(matches!(response.output, LlmOutput::Text(output) if output == "OK"));
 }
 
 /// Providers using native structured output do not acquire a synthetic final-output envelope.
@@ -177,8 +177,8 @@ fn transformations_are_operation_local() {
     let options = LlmOptions::default()
         .with_output_schema(json!({"type":"object"}))
         .with_tools(vec![ToolDefinition::new(
-            "lookup".into(),
-            "Lookup".into(),
+            "lookup",
+            "Lookup",
             json!({"type":"object"}),
         )]);
     let prepared = fixture_prepare(Provider::Ollama, "model", &options).unwrap();
@@ -196,8 +196,8 @@ fn transformations_are_operation_local() {
     assert_eq!(disabled.tools.len(), 1);
     assert!(disabled.output_schema().is_some());
     let conflict = LlmOptions::default().with_tools(vec![ToolDefinition::new(
-        FINAL_TOOL.into(),
-        "invalid".into(),
+        FINAL_TOOL,
+        "invalid",
         json!({}),
     )]);
     assert_eq!(

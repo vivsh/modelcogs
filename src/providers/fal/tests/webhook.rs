@@ -77,7 +77,7 @@ async fn signed_event_fetches_keys_without_credentials() {
         .await
         .unwrap();
     assert_eq!(event.job_id, "stable-job");
-    let VideoJobStatus::Succeeded { response } = event.status else {
+    let VideoEventStatus::Succeeded { response } = event.status else {
         panic!("expected success")
     };
     assert_eq!(
@@ -343,7 +343,7 @@ async fn key_service_redirects_are_not_followed() {
 #[tokio::test]
 async fn gateway_retries_preserve_identity_and_polling_output() {
     let mut raw: Value = serde_json::from_slice(&success_body()).unwrap();
-    let VideoJobStatus::Succeeded { response: polled } =
+    let VideoEventStatus::Succeeded { response: polled } =
         video::completed_video(raw["payload"].clone(), &client()).unwrap()
     else {
         panic!("expected polling success")
@@ -356,7 +356,7 @@ async fn gateway_retries_preserve_identity_and_polling_output() {
             .await
             .unwrap();
         assert_eq!(event.job_id, "stable-job");
-        let VideoJobStatus::Succeeded { response } = event.status else {
+        let VideoEventStatus::Succeeded { response } = event.status else {
             panic!("expected webhook success")
         };
         assert_eq!(
@@ -408,7 +408,7 @@ async fn registered_fal_callback_resumes_music() {
         }
     }
     let (keys_base, key_requests) = serve(vec![reply(jwks()), reply(jwks())]);
-    let registry = ProviderRegistry::standalone()
+    let registry = ProviderRegistry::standard()
         .unwrap()
         .with_webhook_binding("fal-media", LocalFalKeys(keys_base))
         .unwrap();
@@ -422,9 +422,7 @@ async fn registered_fal_callback_resumes_music() {
     url.base_url = Some(base);
     let client = crate::providers::create_music_client(&url, MusicOptions::default()).unwrap();
     let crate::Submission::Queued(receipt) = client
-        .submit(
-            &MusicRequest::new("jazz".into()).with_webhook_url("https://hooks.example/fal".into()),
-        )
+        .submit(&MusicRequest::new("jazz").with_webhook_url("https://hooks.example/fal"))
         .await
         .unwrap()
     else {

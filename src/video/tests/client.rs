@@ -6,10 +6,18 @@ use crate::{ErrorKind, JobOperation, JobReceipt, JobStatus};
 struct OriginalClient;
 
 impl VideoBackend for OriginalClient {
-    async fn submit(&self, _: &VideoRequest) -> Result<JobReceipt, ModelError> {
+    async fn submit(
+        &self,
+        _: &VideoRequest,
+        _headers: &::http::HeaderMap,
+    ) -> Result<JobReceipt, ModelError> {
         Err(ModelError::new(ErrorKind::UnsupportedCapability, "test"))
     }
-    async fn poll(&self, _: &JobReceipt) -> Result<JobStatus<VideoResponse>, ModelError> {
+    async fn poll(
+        &self,
+        _: &JobReceipt,
+        _headers: &::http::HeaderMap,
+    ) -> Result<JobStatus<VideoResponse>, ModelError> {
         Err(ModelError::new(ErrorKind::UnsupportedCapability, "test"))
     }
 }
@@ -28,7 +36,7 @@ async fn default_webhook_method_is_unsupported() {
 #[test]
 fn defaults_remain_text_to_video() {
     assert!(matches!(
-        VideoRequest::default().input,
+        VideoRequest::new("", crate::video::VideoInput::TextToVideo).input,
         super::super::VideoInput::TextToVideo
     ));
 }
@@ -41,7 +49,11 @@ async fn lip_sync_uses_existing_backend() {
     use crate::video::{LipSyncMode, LipSyncModel, VideoClient, VideoData, VideoInput};
     struct Fake;
     impl VideoBackend for Fake {
-        async fn submit(&self, request: &VideoRequest) -> Result<JobReceipt, ModelError> {
+        async fn submit(
+            &self,
+            request: &VideoRequest,
+            _headers: &::http::HeaderMap,
+        ) -> Result<JobReceipt, ModelError> {
             assert!(matches!(
                 &request.input,
                 VideoInput::LipSync {
@@ -54,9 +66,14 @@ async fn lip_sync_uses_existing_backend() {
                 Provider::Fal,
                 "fake".into(),
                 JobOperation::Video,
-            ))
+            )
+            .unwrap())
         }
-        async fn poll(&self, _: &JobReceipt) -> Result<JobStatus<VideoResponse>, ModelError> {
+        async fn poll(
+            &self,
+            _: &JobReceipt,
+            _headers: &::http::HeaderMap,
+        ) -> Result<JobStatus<VideoResponse>, ModelError> {
             Ok(JobStatus::Running { retry_after: None })
         }
     }
@@ -74,7 +91,12 @@ async fn lip_sync_uses_existing_backend() {
             sync_mode: LipSyncMode::Remap,
         },
     );
-    let job = client.submit(&request).await.unwrap();
+    let job = client
+        .submit(&request)
+        .await
+        .unwrap()
+        .into_receipt()
+        .expect("video is queued");
     assert!(matches!(
         client.poll(&job).await.unwrap(),
         JobStatus::Running { .. }
@@ -110,18 +132,15 @@ fn custom_backends_must_opt_in_to_new_video_roles() {
         url: "https://media.example/voice.wav".into(),
     };
     for request in [
+        VideoRequest::new("Talk", VideoInput::SpeechToVideo { image: None, audio }),
         VideoRequest::new(
-            "Talk".into(),
-            VideoInput::SpeechToVideo { image: None, audio },
-        ),
-        VideoRequest::new(
-            "Edit".into(),
+            "Edit",
             VideoInput::VideoToVideo {
                 video: video.clone(),
                 audio: None,
             },
         ),
-        VideoRequest::new("Guide".into(), VideoInput::TextToVideo)
+        VideoRequest::new("Guide", VideoInput::TextToVideo)
             .with_reference(VideoReference::Video(video)),
     ] {
         assert_eq!(

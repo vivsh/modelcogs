@@ -2,7 +2,8 @@
 pub(crate) mod billing;
 mod capability;
 mod erased;
-pub(crate) mod mapping;
+/// Portable-to-native mapping fields and output projections.
+pub mod mapping;
 mod media_upload;
 pub(crate) mod prepare;
 mod provider;

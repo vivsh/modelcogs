@@ -1,9 +1,9 @@
 //! Opt-in scalar-answer verification against Gemini; no business tools are executed.
 
 use futures_util::StreamExt;
+use modelcogs::ModelError;
 use modelcogs::llm::{
-    LlmEvent, LlmOptions, LlmOutput, LlmResponse, Message, ModelError, Role, ToolChoice,
-    ToolDefinition,
+    LlmEvent, LlmOptions, LlmOutput, LlmResponse, Message, Role, ToolChoice, ToolDefinition,
 };
 use serde_json::json;
 use std::time::Duration;
@@ -25,14 +25,14 @@ async fn gemini_scalar_final_output_live() -> Result<(), ModelError> {
     )
     .await
     .expect("live Gemini request exceeded 30 seconds")?;
-    assert!(matches!(response.output, LlmOutput::Output(value) if value == "OK"));
+    assert!(matches!(response.output, LlmOutput::Json(value) if value == "OK"));
     let messages = [Message::user("Return exactly OK.")];
     tokio::time::timeout(Duration::from_secs(30), async {
-        let mut stream = client.execute_stream(&messages).await?;
+        let mut stream = client.stream(&messages).await?;
         let LlmEvent::Completed { response } = stream.next().await.unwrap()? else {
             panic!("expected private final-output completion without tool progress");
         };
-        assert!(matches!(response.output, LlmOutput::Output(value) if value == "OK"));
+        assert!(matches!(response.output, LlmOutput::Json(value) if value == "OK"));
         assert!(stream.next().await.is_none());
         Ok::<(), ModelError>(())
     })
@@ -44,8 +44,8 @@ async fn gemini_scalar_final_output_live() -> Result<(), ModelError> {
 /// Supplies only a synthetic numeric-enum tool, never private application metadata.
 fn tools() -> Vec<ToolDefinition> {
     vec![ToolDefinition::new(
-        "lookup".into(),
-        "Synthetic lookup; do not call this tool.".into(),
+        "lookup",
+        "Synthetic lookup; do not call this tool.",
         json!({"type":"object","properties":{"status":{"type":"integer","enum":[1,2,3]}}}),
     )]
 }
@@ -57,8 +57,8 @@ async fn gemini_array_tool_result_roundtrip_live() -> Result<(), ModelError> {
     let options = LlmOptions::default()
         .with_max_output_tokens(1800)
         .with_tools(vec![ToolDefinition::new(
-            "lookup_code".into(),
-            "Retrieve the synthetic test code.".into(),
+            "lookup_code",
+            "Retrieve the synthetic test code.",
             json!({"type":"object","properties":{}}),
         )]);
     let first = options
@@ -86,13 +86,13 @@ async fn gemini_array_tool_result_roundtrip_live() -> Result<(), ModelError> {
         .create("gemini:///gemini-3-flash-preview")
         .await?;
     let response = bounded(final_client.execute(&history)).await?;
-    assert!(matches!(response.output, LlmOutput::Output(value) if value == "KITE-742"));
+    assert!(matches!(response.output, LlmOutput::Json(value) if value == "KITE-742"));
     tokio::time::timeout(Duration::from_secs(30), async {
-        let mut stream = final_client.execute_stream(&history).await?;
+        let mut stream = final_client.stream(&history).await?;
         let LlmEvent::Completed { response } = stream.next().await.unwrap()? else {
             panic!("expected private final-output completion");
         };
-        assert!(matches!(response.output, LlmOutput::Output(value) if value == "KITE-742"));
+        assert!(matches!(response.output, LlmOutput::Json(value) if value == "KITE-742"));
         assert!(stream.next().await.is_none());
         Ok::<(), ModelError>(())
     })

@@ -3,7 +3,7 @@ use super::{
     generation::{AudioData, AudioInput},
     music::{MusicDuration, MusicRequest},
     sound::SoundRequest,
-    stt::SttRequest,
+    transcription::TranscriptionRequest,
 };
 use crate::{
     ErrorKind, ModelError,
@@ -191,11 +191,7 @@ impl Translator<SoundRequest> for SoundTranslator {
             request.input(),
             request.references(),
         )?;
-        if let Some(seconds) = request
-            .settings()
-            .duration_seconds()
-            .or(request.duration_seconds)
-        {
+        if let Some(seconds) = request.settings().duration_seconds() {
             self.duration
                 .as_ref()
                 .ok_or_else(|| unsupported("translator does not support sound duration"))?
@@ -204,7 +200,7 @@ impl Translator<SoundRequest> for SoundTranslator {
         if let Some(format) = request.settings().format() {
             put(fields, self.format.as_ref(), "audio format", json!(format))?;
         }
-        if let Some(looped) = request.settings().looped().or(request.looped) {
+        if let Some(looped) = request.settings().looped() {
             put(fields, self.looped.as_ref(), "looping", json!(looped))?;
         }
         Ok(())
@@ -361,13 +357,17 @@ impl MusicTranslator {
         request: &MusicRequest,
         fields: &mut InputFields,
     ) -> Result<Option<String>, ModelError> {
-        let duration = request.settings().duration().or_else(|| {
-            request.duration_seconds.map(|seconds| match self.timing {
-                Some(MusicTiming::Max(_)) => MusicDuration::MaxSeconds(seconds),
-                Some(MusicTiming::PromptHint) => MusicDuration::PromptHintSeconds(seconds),
-                _ => MusicDuration::TargetSeconds(seconds),
-            })
-        });
+        let duration = request
+            .settings()
+            .duration()
+            .map(|duration| match duration {
+                MusicDuration::ModelDefaultSeconds(seconds) => match self.timing {
+                    Some(MusicTiming::Max(_)) => MusicDuration::MaxSeconds(seconds),
+                    Some(MusicTiming::PromptHint) => MusicDuration::PromptHintSeconds(seconds),
+                    _ => MusicDuration::TargetSeconds(seconds),
+                },
+                duration => duration,
+            });
         let Some(duration) = duration else {
             return Ok(None);
         };
@@ -452,7 +452,7 @@ impl Translator<MusicRequest> for MusicTranslator {
                 json!(count),
             )?;
         }
-        if let Some(instrumental) = request.settings().instrumental().or(request.instrumental) {
+        if let Some(instrumental) = request.settings().instrumental() {
             put(
                 fields,
                 self.instrumental.as_ref(),
@@ -481,7 +481,7 @@ impl Translator<MusicRequest> for MusicTranslator {
 /// Flat transcription mapping using MIME-labelled base64 input and optional language tag.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub struct SttTranslator {
+pub struct TranscriptionTranslator {
     audio: FieldPath,
     language: Option<LanguageField>,
     #[serde(default)]
@@ -489,7 +489,7 @@ pub struct SttTranslator {
     #[serde(default)]
     https_only: bool,
 }
-impl SttTranslator {
+impl TranscriptionTranslator {
     /// Maps the supplied encoded recording to a data URI field.
     pub fn transcribe(audio: impl Into<FieldPath>) -> Self {
         Self {
@@ -524,14 +524,14 @@ impl SttTranslator {
         self
     }
 }
-impl Translator<SttRequest> for SttTranslator {
+impl Translator<TranscriptionRequest> for TranscriptionTranslator {
     fn text_result(&self) -> Option<&crate::registry::TextResult> {
         Some(&self.result)
     }
     fn translate(
         &self,
         _: &str,
-        request: &SttRequest,
+        request: &TranscriptionRequest,
         fields: &mut InputFields,
     ) -> Result<(), ModelError> {
         request.validate_settings()?;

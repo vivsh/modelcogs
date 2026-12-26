@@ -2,7 +2,7 @@ use super::{EmbeddingClient, FastEmbedOptions};
 use crate::ModelError;
 use serde_json::Value;
 /// Immutable construction settings; unsupported explicit configuration fails.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 #[non_exhaustive]
 pub struct EmbeddingOptions {
     pub(crate) translator: Option<std::sync::Arc<super::EmbeddingTranslator>>,
@@ -12,6 +12,15 @@ pub struct EmbeddingOptions {
     pub fastembed: Option<FastEmbedOptions>,
 }
 impl EmbeddingOptions {
+    /// Borrows explicit configuration of the local runtime.
+    pub fn fastembed(&self) -> Option<&FastEmbedOptions> {
+        self.fastembed.as_ref()
+    }
+    /// Borrows provider-native inference defaults.
+    pub fn provider_config(&self) -> Option<&Value> {
+        self.provider_config.as_ref()
+    }
+
     /// Returns the selected explicit embedding policy, if any.
     pub fn translator(&self) -> Option<&super::EmbeddingTranslator> {
         self.translator.as_deref()
@@ -19,7 +28,7 @@ impl EmbeddingOptions {
     /// Builds one initialized embedding client without performing inference.
     pub async fn create(self, model_url: &str) -> Result<EmbeddingClient, ModelError> {
         crate::registry::ProviderRegistry::standalone_for(model_url)?
-            .embeddings(model_url, self)
+            .embeddings_with(model_url, self)
             .await
     }
     /// Supplies explicit local runtime setup.
@@ -33,3 +42,5 @@ impl EmbeddingOptions {
         self
     }
 }
+
+crate::core::debug::private_debug!(EmbeddingOptions);

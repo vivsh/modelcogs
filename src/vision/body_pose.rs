@@ -112,7 +112,7 @@ impl LocalRequest for DetectBodyPoses<'_> {
 
 super::client::vision_client!(
     BodyPoseOptions,
-    body_pose,
+    body_pose_with,
     BodyPoseDetector,
     ErasedBodyPose,
     DetectBodyPoses,

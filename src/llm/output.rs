@@ -75,7 +75,7 @@ pub(crate) fn finish(
                 Some(raw) => error.with_response(raw),
                 None => error,
             })?;
-        response.output = LlmOutput::Output(output);
+        response.output = LlmOutput::Json(output);
     }
     Ok(response)
 }

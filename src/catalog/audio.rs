@@ -147,7 +147,7 @@ impl NativeSoundMapping {
                 "portable sound output format",
             ));
         }
-        let seconds = settings.duration_seconds().or(request.duration_seconds);
+        let seconds = settings.duration_seconds();
         if let Some(duration) = &self.duration {
             if let Some(seconds) = settings.duration_seconds() {
                 if payload.contains_key(&duration.field) {
@@ -170,7 +170,7 @@ impl NativeSoundMapping {
                 "requested sound duration",
             ));
         }
-        let looped = settings.looped().or(request.looped);
+        let looped = settings.looped();
         if let Some(field) = &self.loop_field {
             if settings.looped().is_some() && payload.contains_key(field) {
                 return Err(invalid("portable sound setting conflicts with native loop"));

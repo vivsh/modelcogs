@@ -11,7 +11,9 @@ fn nested_choice_error_is_provider_failure() {
     for text in [Value::Null, json!("{"), json!("partial answer")] {
         let mut response = envelope(text);
         response["choices"][0]["error"] = json!({"code":502,"message":"upstream disconnected"});
-        let error = map_response(response, false).err().unwrap();
+        let error = map_response(&Provider::OpenRouter, response, false)
+            .err()
+            .unwrap();
         assert_eq!(error.kind(), crate::ErrorKind::Provider);
         assert_eq!(error.provider_code(), Some("502"));
         assert!(error.to_string().contains("upstream disconnected"));
@@ -25,7 +27,10 @@ fn failed_finish_reasons_are_not_successful_output() {
         let mut response = envelope(json!("partial answer"));
         response["choices"][0]["finish_reason"] = json!(reason);
         assert_eq!(
-            map_response(response, false).err().unwrap().kind(),
+            map_response(&Provider::OpenRouter, response, false)
+                .err()
+                .unwrap()
+                .kind(),
             crate::ErrorKind::Provider
         );
     }
@@ -37,7 +42,10 @@ fn refusal_is_provider_failure() {
     let mut response = envelope(Value::Null);
     response["choices"][0]["message"]["refusal"] = json!("Cannot answer this request");
     assert_eq!(
-        map_response(response, true).err().unwrap().kind(),
+        map_response(&Provider::OpenRouter, response, true)
+            .err()
+            .unwrap()
+            .kind(),
         crate::ErrorKind::Provider
     );
 }
@@ -49,7 +57,10 @@ fn malformed_tool_container_is_rejected() {
         let mut response = envelope(json!("partial answer"));
         response["choices"][0]["message"]["tool_calls"] = tools;
         assert_eq!(
-            map_response(response, false).err().unwrap().kind(),
+            map_response(&Provider::OpenRouter, response, false)
+                .err()
+                .unwrap()
+                .kind(),
             crate::ErrorKind::InvalidResponse
         );
     }
@@ -62,7 +73,10 @@ fn cap_failure_precedes_generated_json_parsing() {
     response["choices"][0]["finish_reason"] = json!("length");
     response["choices"][0]["error"] = json!({"message":"truncated"});
     assert_eq!(
-        map_response(response, true).err().unwrap().kind(),
+        map_response(&Provider::OpenRouter, response, true)
+            .err()
+            .unwrap()
+            .kind(),
         crate::ErrorKind::OutputLimitReached
     );
 }
@@ -139,8 +153,8 @@ async fn malformed_generated_json_retains_native_response() {
 fn json_parsing_preserves_valid_output_and_rejects_invalid_output() {
     for text in ["{\"ok\":true}", "[1,2]", "null", "true", "42", "\"hello\""] {
         let expected: Value = serde_json::from_str(text).unwrap();
-        let response = map_response(envelope(json!(text)), true).unwrap();
-        assert!(matches!(response.output, LlmOutput::Output(value) if value == expected));
+        let response = map_response(&Provider::OpenRouter, envelope(json!(text)), true).unwrap();
+        assert!(matches!(response.output, LlmOutput::Json(value) if value == expected));
     }
     for text in [
         "{",
@@ -149,14 +163,14 @@ fn json_parsing_preserves_valid_output_and_rejects_invalid_output() {
         "```json\n{\"ok\":true}\n```",
     ] {
         assert_eq!(
-            map_response(envelope(json!(text)), true)
+            map_response(&Provider::OpenRouter, envelope(json!(text)), true)
                 .err()
                 .unwrap()
                 .kind(),
             crate::ErrorKind::Deserialize
         );
-        let response = map_response(envelope(json!(text)), false).unwrap();
-        assert!(matches!(response.output, LlmOutput::Output(value) if value == text));
+        let response = map_response(&Provider::OpenRouter, envelope(json!(text)), false).unwrap();
+        assert!(matches!(response.output, LlmOutput::Text(value) if value == text));
     }
 }
 
@@ -166,7 +180,9 @@ fn invalid_tool_arguments_have_specific_context() {
     let mut response = envelope(Value::Null);
     response["choices"][0]["message"]["tool_calls"] =
         json!([{"id":"call","type":"function","function":{"name":"lookup","arguments":"{"}}]);
-    let error = map_response(response, false).err().unwrap();
+    let error = map_response(&Provider::OpenRouter, response, false)
+        .err()
+        .unwrap();
     assert_eq!(error.kind(), crate::ErrorKind::Deserialize);
     assert!(error.to_string().contains("invalid JSON tool arguments"));
     assert!(error.source().unwrap().to_string().contains("line 1"));
@@ -179,13 +195,20 @@ fn native_json_routing_controls_reach_request_unchanged() {
     let options = LlmOptions::default()
         .with_output_schema(json!({"type":"object"}))
         .with_provider_config(native.clone());
-    let payload = build_payload("provider/model", &options, &[Message::user("hello")], false);
+    let payload = build_payload(
+        &Provider::OpenRouter,
+        "provider/model",
+        &options,
+        &[Message::user("hello")],
+        false,
+    );
     assert_eq!(payload["provider"], native["provider"]);
     assert_eq!(payload["plugins"], native["plugins"]);
     assert_eq!(payload["response_format"]["type"], "json_schema");
     assert_eq!(payload["stream"], false);
     assert!(
         build_payload(
+            &Provider::OpenRouter,
             "provider/model",
             &LlmOptions::default(),
             &[Message::user("hello")],

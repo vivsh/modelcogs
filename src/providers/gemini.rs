@@ -334,13 +334,12 @@ fn map_response(
         .with_raw_metadata(raw_metadata));
     }
     let text = collect_visible_text(&response);
-    Ok(LlmResponse::new(
-        Provider::Gemini,
-        LlmOutput::Output(decode_nonempty(&text, wants_json_output)?),
+    Ok(
+        LlmResponse::new(Provider::Gemini, decode_nonempty(&text, wants_json_output)?)
+            .with_usage(usage)
+            .with_provider_model(provider_model)
+            .with_raw_metadata(raw_metadata),
     )
-    .with_usage(usage)
-    .with_provider_model(provider_model)
-    .with_raw_metadata(raw_metadata))
 }
 
 /// Joins visible answer parts of the selected candidate, excluding provider thought summaries.
@@ -449,74 +448,131 @@ impl GeminiClient {
 }
 
 impl LlmBackend for GeminiClient {
-    async fn execute_with_headers(
+    fn supports_execute_headers(&self) -> bool {
+        true
+    }
+
+    async fn execute(
         &self,
         messages: &[Message],
         headers: &::http::HeaderMap,
     ) -> Result<LlmResponse, ModelError> {
-        let body = request::build_request(
-            &self.client,
-            self.url.model(),
-            &self.options,
-            messages,
-            false,
-        )?
-        .build();
-        crate::core::error::http::mapped_generation(
-            self.post("generateContent", headers)?.json(&body),
-            Provider::Gemini,
-            "generation",
-            &[self.url.api_key.as_deref().unwrap_or_default()],
-            |raw| {
-                let response = serde_json::from_value(raw).map_err(|e| {
-                    ModelError::from_native_error(crate::ErrorKind::Deserialize, &e)
-                })?;
-                crate::llm::output::finish(
-                    &self.options,
-                    map_response(response, wants_json_output(&self.options))?,
-                )
-            },
-        )
-        .await
+        if headers.is_empty() {
+            let wants_json_output = wants_json_output(&self.options);
+            let response = request::build_request(
+                &self.client,
+                self.url.model(),
+                &self.options,
+                messages,
+                false,
+            )
+            .map_err(|error| errors::context(error, "generation", self.url.api_key.as_deref()))?
+            .execute()
+            .await
+            .map_err(|e| errors::normalize(&e, "generation", self.url.api_key.as_deref()))?;
+            let raw = serde_json::to_value(&response).map_err(|e| {
+                ModelError::from_native_error(crate::core::ErrorKind::Serialize, &e)
+            })?;
+            map_response(response, wants_json_output)
+                .and_then(|response| crate::llm::output::finish(&self.options, response))
+                .map_err(|error| {
+                    errors::context(
+                        errors::with_response(error, &raw),
+                        "generation",
+                        self.url.api_key.as_deref(),
+                    )
+                })
+        } else {
+            let body = request::build_request(
+                &self.client,
+                self.url.model(),
+                &self.options,
+                messages,
+                false,
+            )?
+            .build();
+            crate::core::error::http::mapped_generation(
+                self.post("generateContent", headers)?.json(&body),
+                Provider::Gemini,
+                "generation",
+                &[self.url.api_key.as_deref().unwrap_or_default()],
+                |raw| {
+                    let response = serde_json::from_value(raw).map_err(|e| {
+                        ModelError::from_native_error(crate::ErrorKind::Deserialize, &e)
+                    })?;
+                    crate::llm::output::finish(
+                        &self.options,
+                        map_response(response, wants_json_output(&self.options))?,
+                    )
+                },
+            )
+            .await
+        }
     }
 
-    async fn execute_stream_with_headers<'a>(
+    fn supports_stream_headers(&self) -> bool {
+        true
+    }
+
+    async fn stream<'a>(
         &'a self,
         messages: &[Message],
         headers: &::http::HeaderMap,
     ) -> Result<crate::llm::LlmStream<'a>, ModelError> {
-        streaming::start_with_headers(self, messages, headers).await
+        if headers.is_empty() {
+            streaming::start(self, messages).await.map_err(|error| {
+                errors::context(error, "streaming generation", self.url.api_key.as_deref())
+            })
+        } else {
+            streaming::start_with_headers(self, messages, headers).await
+        }
     }
-    async fn count_tokens_with_headers(
+    fn supports_count_tokens_headers(&self) -> bool {
+        true
+    }
+
+    async fn count_tokens(
         &self,
         messages: &[Message],
         headers: &::http::HeaderMap,
     ) -> Result<crate::llm::TokenCount, ModelError> {
-        self.count_with_headers(&self.options, messages, false, headers)
-            .await
+        if headers.is_empty() {
+            self.count_request(&self.options, messages, false)
+                .await
+                .map_err(|error| {
+                    errors::context(error, "token counting", self.url.api_key.as_deref())
+                })
+        } else {
+            self.count_with_headers(&self.options, messages, false, headers)
+                .await
+        }
     }
-    async fn count_content_tokens_with_headers(
+    fn supports_count_content_tokens_headers(&self) -> bool {
+        true
+    }
+
+    async fn count_content_tokens(
         &self,
         content: &str,
         headers: &::http::HeaderMap,
     ) -> Result<crate::llm::TokenCount, ModelError> {
-        self.count_with_headers(
-            &LlmOptions::default(),
-            &[Message::user(content)],
-            true,
-            headers,
-        )
-        .await
+        if headers.is_empty() {
+            self.count_request(&LlmOptions::default(), &[Message::user(content)], true)
+                .await
+                .map_err(|error| {
+                    errors::context(error, "token counting", self.url.api_key.as_deref())
+                })
+        } else {
+            self.count_with_headers(
+                &LlmOptions::default(),
+                &[Message::user(content)],
+                true,
+                headers,
+            )
+            .await
+        }
     }
 
-    async fn execute_stream<'a>(
-        &'a self,
-        messages: &[Message],
-    ) -> Result<crate::llm::LlmStream<'a>, ModelError> {
-        streaming::start(self, messages).await.map_err(|error| {
-            errors::context(error, "streaming generation", self.url.api_key.as_deref())
-        })
-    }
     fn model_url(&self) -> &ModelUrl {
         &self.url
     }
@@ -532,55 +588,10 @@ impl LlmBackend for GeminiClient {
             })
     }
 
-    async fn count_tokens(
-        &self,
-        messages: &[Message],
-    ) -> Result<crate::llm::TokenCount, ModelError> {
-        self.count_request(&self.options, messages, false)
-            .await
-            .map_err(|error| errors::context(error, "token counting", self.url.api_key.as_deref()))
-    }
-
     fn estimate_content_tokens(&self, content: &str) -> Result<crate::llm::TokenCount, ModelError> {
         self.estimate_request(&LlmOptions::default(), &[Message::user(content)], true)
             .map_err(|error| {
                 errors::context(error, "token estimation", self.url.api_key.as_deref())
-            })
-    }
-
-    async fn count_content_tokens(
-        &self,
-        content: &str,
-    ) -> Result<crate::llm::TokenCount, ModelError> {
-        self.count_request(&LlmOptions::default(), &[Message::user(content)], true)
-            .await
-            .map_err(|error| errors::context(error, "token counting", self.url.api_key.as_deref()))
-    }
-
-    /// Dispatches a validated request and rejects token-limited output before interpreting it.
-    async fn execute(&self, messages: &[Message]) -> Result<LlmResponse, ModelError> {
-        let wants_json_output = wants_json_output(&self.options);
-        let response = request::build_request(
-            &self.client,
-            self.url.model(),
-            &self.options,
-            messages,
-            false,
-        )
-        .map_err(|error| errors::context(error, "generation", self.url.api_key.as_deref()))?
-        .execute()
-        .await
-        .map_err(|e| errors::normalize(&e, "generation", self.url.api_key.as_deref()))?;
-        let raw = serde_json::to_value(&response)
-            .map_err(|e| ModelError::from_native_error(crate::core::ErrorKind::Serialize, &e))?;
-        map_response(response, wants_json_output)
-            .and_then(|response| crate::llm::output::finish(&self.options, response))
-            .map_err(|error| {
-                errors::context(
-                    errors::with_response(error, &raw),
-                    "generation",
-                    self.url.api_key.as_deref(),
-                )
             })
     }
 }
@@ -620,7 +631,7 @@ fn check_generation_limit(response: &GenerationResponse) -> Result<(), ModelErro
 }
 
 /// Missing provider text is invalid before structured-output decoding.
-fn decode_nonempty(text: &str, wants_json_output: bool) -> Result<Value, ModelError> {
+fn decode_nonempty(text: &str, wants_json_output: bool) -> Result<LlmOutput, ModelError> {
     if text.is_empty() {
         return Err(ModelError::new(
             crate::core::ErrorKind::InvalidResponse,

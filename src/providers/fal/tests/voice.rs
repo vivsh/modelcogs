@@ -1,5 +1,5 @@
 use crate::audio::{
-    tts::{TtsOptions, TtsRequest},
+    speech::{SpeechOptions, SpeechRequest},
     voice::{Voice, VoiceData, VoiceSample},
     voice_clone::{VoiceCloneOptions, VoiceCloneRequest},
     voice_design::{VoiceDesignOptions, VoicePreview},
@@ -30,25 +30,25 @@ fn embedding() -> Voice {
 async fn unsupported_voice_controls_fail_locally() {
     let client = crate::providers::create_tts_client(
         &url("fal-ai/qwen-3-tts/text-to-speech/1.7b"),
-        TtsOptions::default(),
+        SpeechOptions::default(),
     )
     .unwrap();
     for request in [
-        TtsRequest {
+        SpeechRequest {
             voice: Some(Voice::id("elevenlabs", "speaker")),
-            ..Default::default()
+            ..SpeechRequest::new("")
         },
-        TtsRequest {
+        SpeechRequest {
             voice: Some(embedding()),
             instructions: Some("Whisper".into()),
-            ..Default::default()
+            ..SpeechRequest::new("")
         },
-        TtsRequest {
+        SpeechRequest {
             voice: Some(embedding()),
             language: Some("hi".into()),
-            ..Default::default()
+            ..SpeechRequest::new("")
         },
-        TtsRequest {
+        SpeechRequest {
             voice: Some(Voice {
                 scope: "fal/qwen3-tts-1.7b".into(),
                 data: VoiceData::ReferenceAudio {
@@ -60,11 +60,11 @@ async fn unsupported_voice_controls_fail_locally() {
                     )],
                 },
             }),
-            ..Default::default()
+            ..SpeechRequest::new("")
         },
     ] {
         let error = client
-            .finish_speech(&TtsRequest {
+            .finish_speech(&SpeechRequest {
                 input: "Hello".into(),
                 ..request
             })
@@ -84,7 +84,9 @@ async fn capability_factories_are_independent() {
         "fal-ai/qwen-3-tts/voice-design/1.7b",
         "fal-ai/qwen-3-tts/clone-voice/1.7b",
     ] {
-        assert!(crate::providers::create_tts_client(&url(model), TtsOptions::default()).is_err());
+        assert!(
+            crate::providers::create_tts_client(&url(model), SpeechOptions::default()).is_err()
+        );
     }
     let client = crate::providers::create_voice_design_client(
         &url("fal-ai/qwen-3-tts/voice-design/1.7b"),
@@ -124,7 +126,7 @@ async fn cloning_validates_all_typed_fields() {
     })
     .with_transcript("Hello");
     for request in [
-        VoiceCloneRequest::new(vec![sample.clone()]).with_name("Nadia".into()),
+        VoiceCloneRequest::new(vec![sample.clone()]).with_name("Nadia"),
         VoiceCloneRequest::new(vec![sample.clone(), sample.clone()]),
         VoiceCloneRequest::new(vec![{
             let mut copy = sample.clone();

@@ -136,7 +136,7 @@ pub(super) fn infer(
         ..
     } = input;
     let pixels = geometry::resize_with_filter(pixels, width, height, filter)
-        .map_err(|error| codec::failure(op, LocalStage::Render, Some(0), error))?;
+        .map_err(|error| codec::failure(op, LocalStage::Preprocessing, Some(0), error))?;
     let rgb = pixels.pixels().map(|pixel| {
         let [r, g, b, alpha] = pixel.0;
         let alpha = f32::from(alpha) / 255.0;
@@ -159,7 +159,7 @@ pub(super) fn infer_rgb(
         pixels
     } else {
         codec::buffer_limit(pixels.width(), height, 16)
-            .map_err(|error| codec::failure(op, LocalStage::Render, Some(0), error))?;
+            .map_err(|error| codec::failure(op, LocalStage::Preprocessing, Some(0), error))?;
         imageops::resize(&pixels, width, height, input.filter)
     };
     let rgb = pixels.pixels().map(|pixel| pixel.0.map(f32::from));
@@ -220,7 +220,7 @@ pub(super) fn output<'a>(op: &'static str, outputs: &'a [TValue]) -> Result<&'a 
 }
 
 pub(super) fn inference_error(op: &'static str, message: impl Into<String>) -> ModelError {
-    VisionDiagnostic::new(LocalStage::Render, LocalIssue::ModelInference)
+    VisionDiagnostic::new(LocalStage::Inference, LocalIssue::ModelInference)
         .error(op, message)
         .with_local_input_index(0)
 }

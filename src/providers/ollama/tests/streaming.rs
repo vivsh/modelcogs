@@ -41,13 +41,13 @@ async fn converts_private_final_tool_after_terminal_checks() {
     let options = LlmOptions::default()
         .with_output_schema(json!({"type":"object"}))
         .with_tools(vec![ToolDefinition::new(
-            "lookup".into(),
-            "lookup".into(),
+            "lookup",
+            "lookup",
             json!({"type":"object"}),
         )]);
     let client = client(base, options);
     let mut stream = client
-        .execute_stream(&[Message::user("hello")])
+        .stream(&[Message::user("hello")], &::http::HeaderMap::new())
         .await
         .unwrap();
     let LlmEvent::Completed { response } = stream.next().await.unwrap().unwrap() else {
@@ -57,7 +57,7 @@ async fn converts_private_final_tool_after_terminal_checks() {
     let expected = map_response(json!({"choices":[{"message":{"content":null,"tool_calls":[{"id":"final","type":"function","function":{"name":"__rath_final_output","arguments":"{\"answer\":1}"}}]},"finish_reason":"tool_calls"}]}), &prepared).unwrap();
     let expected = crate::llm::output::finish(&client.options, expected).unwrap();
     crate::providers::tests::http::assert_response_eq(&response, &expected);
-    assert!(matches!(response.output, LlmOutput::Output(value) if value == json!({"answer":1})));
+    assert!(matches!(response.output, LlmOutput::Json(value) if value == json!({"answer":1})));
     assert!(stream.next().await.is_none());
     let request = requests.recv().unwrap();
     let enabled = !prepared.tools.is_empty() && prepared.tool_choice != ToolChoice::Disabled;
@@ -85,8 +85,8 @@ async fn validates_offered_tools_before_completion() {
             crate::providers::tests::http::serve_content(200, "text/event-stream", body);
         let options = if offered {
             LlmOptions::default().with_tools(vec![ToolDefinition::new(
-                "lookup".into(),
-                "lookup".into(),
+                "lookup",
+                "lookup",
                 json!({"type":"object"}),
             )])
         } else {
@@ -94,7 +94,7 @@ async fn validates_offered_tools_before_completion() {
         };
         let client = client(base, options);
         let mut stream = client
-            .execute_stream(&[Message::user("hello")])
+            .stream(&[Message::user("hello")], &::http::HeaderMap::new())
             .await
             .unwrap();
         assert!(matches!(
@@ -121,7 +121,7 @@ async fn rejects_reserved_stream_controls_before_io() {
         let options = LlmOptions::default().with_provider_config(json!({key:false}));
         let client = client("http://127.0.0.1:1".into(), options);
         let error = client
-            .execute_stream(&[Message::user("hello")])
+            .stream(&[Message::user("hello")], &::http::HeaderMap::new())
             .await
             .err()
             .unwrap();

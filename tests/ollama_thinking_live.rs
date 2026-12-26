@@ -1,5 +1,8 @@
 //! Opt-in extraction checks against explicit, already installed local models; never pulls models.
-use modelcogs::llm::{LlmOptions, LlmOutput, LlmResponse, Message, ModelError};
+use modelcogs::{
+    ModelError,
+    llm::{LlmOptions, LlmOutput, LlmResponse, Message},
+};
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 
@@ -83,7 +86,8 @@ fn failed(model: &str, sample: u32, elapsed_ms: f64, error: ModelError) -> ! {
 /// Reports completion evidence without treating absent reasoning fields as zero reasoning tokens.
 fn report(model: &str, version: &Value, sample: u32, elapsed_ms: f64, response: &LlmResponse) {
     let metadata = response.raw_metadata.as_ref().unwrap();
-    let usable = matches!(&response.output, LlmOutput::Output(v) if v == &json!({"name":"Ada","city":"Pune"}));
+    let usable =
+        matches!(&response.output, LlmOutput::Json(v) if v == &json!({"name":"Ada","city":"Pune"}));
     println!(
         "{}",
         json!({"model":model,"server_version":version["version"],"sample":sample,

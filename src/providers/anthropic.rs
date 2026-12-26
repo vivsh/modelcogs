@@ -37,13 +37,11 @@ pub fn new_client(url: &ModelUrl, options: LlmOptions) -> Result<LlmClient, Mode
 }
 
 impl LlmBackend for AnthropicClient {
-    async fn execute_stream<'a>(
-        &'a self,
-        messages: &[Message],
-    ) -> Result<crate::llm::LlmStream<'a>, ModelError> {
-        LlmBackend::execute_stream_with_headers(self, messages, &::http::HeaderMap::new()).await
+    fn supports_stream_headers(&self) -> bool {
+        true
     }
-    async fn execute_stream_with_headers<'a>(
+
+    async fn stream<'a>(
         &'a self,
         messages: &[Message],
         headers: &::http::HeaderMap,
@@ -82,13 +80,11 @@ impl LlmBackend for AnthropicClient {
             })
     }
 
-    async fn count_tokens(
-        &self,
-        messages: &[Message],
-    ) -> Result<crate::llm::TokenCount, ModelError> {
-        LlmBackend::count_tokens_with_headers(self, messages, &::http::HeaderMap::new()).await
+    fn supports_count_tokens_headers(&self) -> bool {
+        true
     }
-    async fn count_tokens_with_headers(
+
+    async fn count_tokens(
         &self,
         messages: &[Message],
         headers: &::http::HeaderMap,
@@ -102,14 +98,11 @@ impl LlmBackend for AnthropicClient {
             })
     }
 
-    async fn count_content_tokens(
-        &self,
-        content: &str,
-    ) -> Result<crate::llm::TokenCount, ModelError> {
-        LlmBackend::count_content_tokens_with_headers(self, content, &::http::HeaderMap::new())
-            .await
+    fn supports_count_content_tokens_headers(&self) -> bool {
+        true
     }
-    async fn count_content_tokens_with_headers(
+
+    async fn count_content_tokens(
         &self,
         content: &str,
         headers: &::http::HeaderMap,
@@ -123,11 +116,11 @@ impl LlmBackend for AnthropicClient {
             })
     }
 
-    /// Dispatches a validated request and rejects token-limited output before interpreting it.
-    async fn execute(&self, messages: &[Message]) -> Result<LlmResponse, ModelError> {
-        LlmBackend::execute_with_headers(self, messages, &::http::HeaderMap::new()).await
+    fn supports_execute_headers(&self) -> bool {
+        true
     }
-    async fn execute_with_headers(
+
+    async fn execute(
         &self,
         messages: &[Message],
         headers: &::http::HeaderMap,
@@ -409,7 +402,7 @@ fn map_response(response: Value, wants_json_output: bool) -> Result<LlmResponse,
     ))?;
     Ok(LlmResponse::new(
         Provider::Anthropic,
-        LlmOutput::Output(decode_output_text(&text, wants_json_output)?),
+        decode_output_text(&text, wants_json_output)?,
     )
     .with_usage(usage)
     .with_provider_model(provider_model)

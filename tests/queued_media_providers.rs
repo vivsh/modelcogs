@@ -48,7 +48,7 @@ fn body(request: &str) -> Value {
 /// A reusable opening-frame request with no optional controls.
 fn video_request() -> VideoRequest {
     VideoRequest::new(
-        "Show a paper boat on a lake.".into(),
+        "Show a paper boat on a lake.",
         VideoInput::ImageToVideo {
             start_image: modelcogs::images::ImageData::Url {
                 url: "https://media.example/start.png".into(),
@@ -75,12 +75,12 @@ async fn wavespeed_image_uses_the_existing_client() {
         .create(&locator("wavespeed", &base, "wavespeed-ai/z-image/turbo"))
         .await
         .unwrap();
-    let request = ImageRequest::new("An ink landscape.".into())
+    let request = ImageRequest::new("An ink landscape.")
         .with_settings(ImageSettings::default().with_canvas(Canvas::exact(1024, 768)));
     let output = client
         .with_provider_header("X-Work", "image-post")
         .unwrap()
-        .generate_image(&request)
+        .generate_and_wait(&request)
         .await
         .unwrap();
     assert_eq!(output.images.len(), 1);
@@ -114,9 +114,14 @@ async fn wavespeed_video_uses_the_existing_client() {
     let url = locator("wavespeed", &base, "wavespeed-ai/wan-2.2/image-to-video");
     let request = video_request()
         .with_settings(VideoSettings::default().with_duration_seconds(5))
-        .with_webhook_url("https://app.example/callback?scope=shot".into());
+        .with_webhook_url("https://app.example/callback?scope=shot");
     let first = VideoOptions::default().create(&url).await.unwrap();
-    let receipt = first.submit(&request).await.unwrap();
+    let receipt = first
+        .submit(&request)
+        .await
+        .unwrap()
+        .into_receipt()
+        .expect("video is queued");
     let bytes = serde_json::to_vec(&receipt).unwrap();
     drop(first);
     let restored: JobReceipt = serde_json::from_slice(&bytes).unwrap();
@@ -159,17 +164,17 @@ async fn krea_image_shape_and_result() {
         .create(&locator("krea", &base, "image/krea/krea-3"))
         .await
         .unwrap();
-    let request = ImageRequest::new("Blue paper boats.".into());
+    let request = ImageRequest::new("Blue paper boats.");
     let invalid = request
         .clone()
         .with_settings(ImageSettings::default().with_canvas(Canvas::exact(1280, 720)));
     assert_eq!(
-        client.generate_image(&invalid).await.unwrap_err().kind(),
+        client.generate_and_wait(&invalid).await.unwrap_err().kind(),
         ErrorKind::UnsupportedCapability
     );
     let request =
         request.with_settings(ImageSettings::default().with_canvas(Canvas::aspect_ratio(16, 9)));
-    let output = client.generate_image(&request).await.unwrap();
+    let output = client.generate_and_wait(&request).await.unwrap();
     assert_eq!(output.provider(), Some(&Provider::Krea));
     assert_eq!(output.provider_request_id(), Some("krea-1"));
     let wires: Vec<_> = wires.try_iter().collect();
@@ -205,8 +210,13 @@ async fn krea_video_uses_typed_frames_and_callback_header() {
         .create(&locator("krea", &base, "video/minimax/hailuo-02"))
         .await
         .unwrap();
-    let request = video_request().with_webhook_url(callback.into());
-    let receipt = client.submit(&request).await.unwrap();
+    let request = video_request().with_webhook_url(callback);
+    let receipt = client
+        .submit(&request)
+        .await
+        .unwrap()
+        .into_receipt()
+        .expect("video is queued");
     assert!(matches!(
         client.poll(&receipt).await.unwrap(),
         JobStatus::Running { .. }
@@ -248,12 +258,12 @@ async fn replicate_image_uses_official_route() {
         ))
         .await
         .unwrap();
-    let request = ImageRequest::new("Two versions of a drawing.".into()).with_settings(
+    let request = ImageRequest::new("Two versions of a drawing.").with_settings(
         ImageSettings::default()
             .with_count(2)
             .with_format(modelcogs::images::ImageFormat::WebP),
     );
-    let output = client.generate_image(&request).await.unwrap();
+    let output = client.generate_and_wait(&request).await.unwrap();
     assert_eq!(output.images.len(), 2);
     let wires: Vec<_> = wires.try_iter().collect();
     assert_eq!(wires.len(), 1);
@@ -282,11 +292,13 @@ async fn replicate_video_pin_and_terminal_webhook() {
     let client = VideoOptions::default().create(&url).await.unwrap();
     let callback = "https://app.example/replicate";
     let receipt = client
-        .submit(&video_request().with_webhook_url(callback.into()))
+        .submit(&video_request().with_webhook_url(callback))
         .await
-        .unwrap();
+        .unwrap()
+        .into_receipt()
+        .expect("video is queued");
     let mut invalid = receipt.clone();
-    invalid.status_url = Some("https://other.example/gather".into());
+    invalid = invalid.with_status_url(Some("https://other.example/gather".into()));
     assert_eq!(
         client.poll(&invalid).await.unwrap_err().kind(),
         ErrorKind::Validation
@@ -345,7 +357,12 @@ async fn poll_rejects_mismatched_job_and_retains_receipt() {
     ]);
     let url = locator("replicate", &base, "minimax/video-01");
     let client = VideoOptions::default().create(&url).await.unwrap();
-    let receipt = client.submit(&video_request()).await.unwrap();
+    let receipt = client
+        .submit(&video_request())
+        .await
+        .unwrap()
+        .into_receipt()
+        .expect("video is queued");
     let error = client.poll(&receipt).await.unwrap_err();
     assert_eq!(error.kind(), ErrorKind::InvalidResponse);
     assert_eq!(error.request_id(), Some("right-job"));
@@ -447,7 +464,7 @@ async fn additive_fal_video_translation_and_resume() {
         )
         .unwrap();
     let options = VideoOptions::default().with_provider_config(json!({"seed":5,"tier":"hd"}));
-    let client = registry.video(&url, options).await.unwrap();
+    let client = registry.video_with(&url, options).await.unwrap();
     drop(registry);
     let request = video_request()
         .with_settings(
@@ -456,15 +473,17 @@ async fn additive_fal_video_translation_and_resume() {
                 .with_generate_audio(false),
         )
         .with_provider_config(json!({"seed":8}))
-        .with_webhook_url("https://app.example/callback".into());
+        .with_webhook_url("https://app.example/callback");
     client.validate(&request).unwrap();
     let receipt = client
         .with_provider_header("X-Scope", "once")
         .unwrap()
         .submit(&request)
         .await
-        .unwrap();
-    assert_eq!(receipt.provider_model, "vendor/new/animate");
+        .unwrap()
+        .into_receipt()
+        .expect("video is queued");
+    assert_eq!(receipt.provider_model(), "vendor/new/animate");
     let restored = serde_json::from_slice(&serde_json::to_vec(&receipt).unwrap()).unwrap();
     let resumed = VideoOptions::default().create(&url).await.unwrap();
     assert!(matches!(
@@ -514,16 +533,18 @@ async fn translated_openrouter_video_retains_envelope() {
         )
         .unwrap();
     let client = registry
-        .video(
+        .video_with(
             &locator("openrouter", &base, "vendor/series/animate"),
             VideoOptions::default(),
         )
         .await
         .unwrap();
     let receipt = client
-        .submit(&video_request().with_webhook_url("https://app.example/done".into()))
+        .submit(&video_request().with_webhook_url("https://app.example/done"))
         .await
-        .unwrap();
+        .unwrap()
+        .into_receipt()
+        .expect("video is queued");
     let JobStatus::Succeeded(result) = client.poll(&receipt).await.unwrap() else {
         panic!("expected completion")
     };
@@ -560,11 +581,11 @@ async fn translated_wavespeed_family_and_native_bypass() {
         .unwrap();
     let open = |model| locator("wavespeed", &base, model);
     let client = registry
-        .video(&open("vendor/family/a"), VideoOptions::default())
+        .video_with(&open("vendor/family/a"), VideoOptions::default())
         .await
         .unwrap();
     let request = VideoRequest::new(
-        "Drift".into(),
+        "Drift",
         VideoInput::ImageToVideo {
             start_image: modelcogs::images::ImageData::Url {
                 url: "https://media.example/open.png".into(),
@@ -575,13 +596,18 @@ async fn translated_wavespeed_family_and_native_bypass() {
         },
     )
     .with_settings(VideoSettings::default().with_canvas(Canvas::aspect_ratio(16, 9)));
-    let receipt = client.submit(&request).await.unwrap();
+    let receipt = client
+        .submit(&request)
+        .await
+        .unwrap()
+        .into_receipt()
+        .expect("video is queued");
     assert!(matches!(
         client.poll(&receipt).await.unwrap(),
         JobStatus::Succeeded(_)
     ));
     let client = registry
-        .video(&open("vendor/family/b"), VideoOptions::default())
+        .video_with(&open("vendor/family/b"), VideoOptions::default())
         .await
         .unwrap();
     let native = VideoRequest::new(
@@ -590,7 +616,12 @@ async fn translated_wavespeed_family_and_native_bypass() {
             payload: json!({"custom":true}),
         },
     );
-    client.submit(&native).await.unwrap();
+    client
+        .submit(&native)
+        .await
+        .unwrap()
+        .into_receipt()
+        .expect("video is queued");
     let calls: Vec<_> = wires.try_iter().collect();
     assert_eq!(calls.len(), 3);
     assert!(calls[0].starts_with("POST /vendor/family/a "));
@@ -616,7 +647,7 @@ async fn conflicting_translator_bindings_are_diagnostic() {
         )
         .unwrap();
     let error = registry
-        .video("fal:///vendor/route", VideoOptions::default())
+        .video_with("fal:///vendor/route", VideoOptions::default())
         .await
         .err()
         .unwrap();
@@ -631,7 +662,7 @@ async fn conflicting_translator_bindings_are_diagnostic() {
     for route in ["fal:///vendor/../route", "fal:///vendor/%2e%2e/route"] {
         assert!(
             registry
-                .video(route, VideoOptions::default())
+                .video_with(route, VideoOptions::default())
                 .await
                 .is_err()
         );
@@ -656,13 +687,13 @@ async fn translation_errors_never_submit_or_fallback() {
         .with_video_translator("wavespeed:///other/**", VideoTranslator::generate())
         .unwrap();
     let builtin = registry
-        .video(&route, VideoOptions::default())
+        .video_with(&route, VideoOptions::default())
         .await
         .unwrap();
     builtin.validate(&video_request()).unwrap();
     assert!(
         registry
-            .video(
+            .video_with(
                 &locator("wavespeed", &base, "unknown/route"),
                 VideoOptions::default()
             )
@@ -673,7 +704,7 @@ async fn translation_errors_never_submit_or_fallback() {
         .with_video_translator("wavespeed:///wavespeed-ai/**", VideoTranslator::generate())
         .unwrap();
     let client = registry
-        .video(&route, VideoOptions::default())
+        .video_with(&route, VideoOptions::default())
         .await
         .unwrap();
     assert_eq!(
@@ -693,7 +724,7 @@ async fn translation_errors_never_submit_or_fallback() {
             .with_video_translator("wavespeed:///**", VideoTranslator::animate(key))
             .unwrap();
         let client = registry
-            .video(&route, VideoOptions::default())
+            .video_with(&route, VideoOptions::default())
             .await
             .unwrap();
         let error = client.submit(&video_request()).await.unwrap_err();
@@ -704,7 +735,7 @@ async fn translation_errors_never_submit_or_fallback() {
         .with_video_translator("wavespeed:///**", VideoTranslator::animate("frame"))
         .unwrap();
     let client = registry
-        .video(
+        .video_with(
             &route,
             VideoOptions::default().with_provider_config(json!({"frame":"native"})),
         )
@@ -730,7 +761,7 @@ async fn translation_errors_never_submit_or_fallback() {
         )
         .unwrap();
     let client = registry
-        .video(&route, VideoOptions::default())
+        .video_with(&route, VideoOptions::default())
         .await
         .unwrap();
     let error = client.submit(&video_request()).await.unwrap_err();
@@ -777,7 +808,7 @@ async fn image_presets_follow_provider_and_capability() {
         mime_type: "image/png".into(),
         data: "YWJj".into(),
     };
-    let request = ImageRequest::new("Paint".into());
+    let request = ImageRequest::new("Paint");
     let cases = [
         (
             Provider::Fal,
@@ -802,10 +833,13 @@ async fn image_presets_follow_provider_and_capability() {
     ];
     for (provider, request) in cases {
         let url = locator(provider.as_str(), &base, "vendor/paint");
-        let client = registry.image(&url, ImageOptions::default()).await.unwrap();
+        let client = registry
+            .image_with(&url, ImageOptions::default())
+            .await
+            .unwrap();
         let additional_reference = client.validate_plan(&request, request.references().len() + 1);
         assert_eq!(additional_reference.is_ok(), provider == Provider::Fal);
-        let response = client.generate_image(&request).await.unwrap();
+        let response = client.generate_and_wait(&request).await.unwrap();
         assert_eq!(response.provider(), Some(&provider));
         assert!(matches!(&response.images[..],[ImageData::Url{url}] if url == output));
     }
@@ -829,7 +863,7 @@ async fn image_presets_follow_provider_and_capability() {
 #[test]
 fn presets_cannot_discard_portable_controls() {
     use modelcogs::images::ImageTranslator;
-    let request = ImageRequest::new("Paint".into());
+    let request = ImageRequest::new("Paint");
     assert!(
         ImageTranslator::edit("source")
             .translate(
@@ -880,26 +914,28 @@ fn presets_cannot_discard_portable_controls() {
 
 /// Builds independent input mappings for the three tested audio capabilities.
 fn audio_registry() -> ProviderRegistry {
-    use modelcogs::audio::{sound::SoundRequest, stt::SttRequest, tts::TtsRequest};
+    use modelcogs::audio::{
+        sound::SoundRequest, speech::SpeechRequest, transcription::TranscriptionRequest,
+    };
     crate::catalog_fixture::registry()
-        .with_tts_translator(
+        .with_speech_translator(
             "fal:///**",
-            |_: &str, request: &TtsRequest, fields: &mut InputFields| {
+            |_: &str, request: &SpeechRequest, fields: &mut InputFields| {
                 fields.insert("script", json!(request.text_input()?))
             },
         )
         .unwrap()
-        .with_tts_translator(
+        .with_speech_translator(
             "openrouter:///**",
-            |_: &str, request: &TtsRequest, fields: &mut InputFields| {
+            |_: &str, request: &SpeechRequest, fields: &mut InputFields| {
                 fields.insert("input", json!(request.text_input()?))?;
                 fields.insert("response_format", json!("mp3"))
             },
         )
         .unwrap()
-        .with_stt_translator(
+        .with_transcription_translator(
             "fal:///**",
-            |_: &str, request: &SttRequest, fields: &mut InputFields| {
+            |_: &str, request: &TranscriptionRequest, fields: &mut InputFields| {
                 fields.insert(
                     "bytes",
                     json!(request.audio().inline_bytes().unwrap().1.as_ref()),
@@ -931,8 +967,8 @@ async fn audio_callbacks_preserve_submission_kind() {
     }
     use modelcogs::Submission;
     use modelcogs::audio::sound::{SoundOptions, SoundRequest};
-    use modelcogs::audio::stt::{SttOptions, SttRequest};
-    use modelcogs::audio::tts::{TtsOptions, TtsRequest};
+    use modelcogs::audio::speech::{SpeechOptions, SpeechRequest};
+    use modelcogs::audio::transcription::{TranscriptionOptions, TranscriptionRequest};
     let (base, wires) = serve(vec![
         reply(http::ack("vendor/speech")),
         (200, "audio/mpeg", "fixture".into()),
@@ -941,11 +977,11 @@ async fn audio_callbacks_preserve_submission_kind() {
         (200, "audio/mpeg", "fixture".into()),
     ]);
     let registry = audio_registry();
-    let request = TtsRequest::new("Hello".into());
+    let request = SpeechRequest::new("Hello");
     let fal = registry
-        .tts(
+        .speech_with(
             &locator("fal", &base, "vendor/speech"),
-            TtsOptions::default(),
+            SpeechOptions::default(),
         )
         .await
         .unwrap();
@@ -954,9 +990,9 @@ async fn audio_callbacks_preserve_submission_kind() {
         Submission::Queued(_)
     ));
     let router = registry
-        .tts(
+        .speech_with(
             &locator("openrouter", &base, "vendor/speech"),
-            TtsOptions::default(),
+            SpeechOptions::default(),
         )
         .await
         .unwrap();
@@ -965,21 +1001,26 @@ async fn audio_callbacks_preserve_submission_kind() {
         Submission::Complete(_)
     ));
     let stt = registry
-        .stt(
+        .transcription_with(
             &locator("fal", &base, "vendor/transcribe"),
-            SttOptions::default(),
+            TranscriptionOptions::default(),
         )
         .await
         .unwrap();
     assert!(matches!(
-        stt.submit(&SttRequest::new("audio/wav".into(), vec![1, 2]))
-            .await
-            .unwrap(),
+        stt.submit(&TranscriptionRequest::new(
+            modelcogs::audio::generation::AudioData::Bytes {
+                mime_type: "audio/wav".into(),
+                data: vec![1, 2]
+            }
+        ))
+        .await
+        .unwrap(),
         Submission::Queued(_)
     ));
-    let effect = SoundRequest::new("Wind".into());
+    let effect = SoundRequest::new("Wind");
     let fal = registry
-        .sound(
+        .sound_with(
             &locator("fal", &base, "vendor/effect"),
             SoundOptions::default(),
         )
@@ -990,7 +1031,7 @@ async fn audio_callbacks_preserve_submission_kind() {
         Submission::Queued(_)
     ));
     let router = registry
-        .sound(
+        .sound_with(
             &locator("openrouter", &base, "vendor/effect"),
             SoundOptions::default(),
         )
@@ -1036,7 +1077,7 @@ fn openrouter_preset_keeps_nested_roles() {
         })
     );
     let invalid = VideoRequest::new(
-        "Paint".into(),
+        "Paint",
         VideoInput::ImageToVideo {
             start_image: modelcogs::images::ImageData::Url {
                 url: "http://media.example/source".into(),
@@ -1057,20 +1098,20 @@ async fn audio_translation_checks_scope_and_response_contract() {
     if !isolated("audio_translation_checks_scope_and_response_contract") {
         return;
     }
-    use modelcogs::audio::tts::{TtsOptions, TtsRequest};
+    use modelcogs::audio::speech::{SpeechOptions, SpeechRequest};
     use modelcogs::audio::voice::Voice;
     let (base, wires) = serve(vec![reply(json!({}))]);
     let registry = audio_registry();
     for scheme in ["fal", "openrouter"] {
         let client = registry
-            .tts(
+            .speech_with(
                 &locator(scheme, &base, "vendor/speech"),
-                TtsOptions::default(),
+                SpeechOptions::default(),
             )
             .await
             .unwrap();
         let request =
-            TtsRequest::new("Hello".into()).with_voice(Voice::id("another/target", "speaker"));
+            SpeechRequest::new("Hello").with_voice(Voice::id("another/target", "speaker"));
         assert!(
             client
                 .submit(&request)
@@ -1079,18 +1120,18 @@ async fn audio_translation_checks_scope_and_response_contract() {
                 .message()
                 .contains("incompatible")
         );
-        assert!(client.submit(&TtsRequest::new(" ".into())).await.is_err());
+        assert!(client.submit(&SpeechRequest::new(" ")).await.is_err());
     }
     let client = registry
-        .tts(
+        .speech_with(
             &locator("openrouter", &base, "vendor/speech"),
-            TtsOptions::default().with_provider_config(json!({"stream_format":"sse"})),
+            SpeechOptions::default().with_provider_config(json!({"stream_format":"sse"})),
         )
         .await
         .unwrap();
     assert_eq!(
         client
-            .submit(&TtsRequest::new("Hello".into()))
+            .submit(&SpeechRequest::new("Hello"))
             .await
             .unwrap_err()
             .kind(),
@@ -1128,7 +1169,7 @@ async fn matcher_is_resolved_once_for_the_selected_provider() {
         )
         .unwrap();
     let client = registry
-        .video(
+        .video_with(
             &locator("fal", "http://127.0.0.1:1", "vendor/animate"),
             VideoOptions::default(),
         )
@@ -1157,15 +1198,13 @@ async fn fal_music_translation_rejects_reserved_fields_in_preflight() {
         )
         .unwrap();
     let client = registry
-        .music(
+        .music_with(
             &locator("fal", &base, "vendor/audio"),
             MusicOptions::default(),
         )
         .await
         .unwrap();
-    let error = client
-        .validate(&MusicRequest::new("fixture".into()))
-        .unwrap_err();
+    let error = client.validate(&MusicRequest::new("fixture")).unwrap_err();
     assert_eq!(error.kind(), ErrorKind::Validation);
     assert!(error.message().contains("webhook"));
     assert_eq!(wires.try_iter().count(), 0);

@@ -48,7 +48,7 @@ pub(crate) fn webhook_url(value: &str) -> Result<reqwest::Url, ModelError> {
 
 /// Capability that issued a receipt. Voice decoders retain only required source text.
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(from = "OperationWire", into = "OperationWire")]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum JobOperation {
     /// Speech synthesis or voice conversion.
     Speech,
@@ -57,18 +57,22 @@ pub enum JobOperation {
     /// Voice preview and the transcript supplied at submission, when needed.
     VoiceDesign {
         /// Exact preview words.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         transcript: Option<String>,
     },
     /// Voice identity and the reference words required for conditioning, when needed.
     VoiceClone {
         /// Exact reference words where required by the model.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         transcript: Option<String>,
         /// Caller-supplied provider voice identifier when needed to resume cloning.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         voice_id: Option<String>,
     },
     /// Music generation.
     Music {
         /// Requested number of tracks retained for completion checks.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         count: Option<u32>,
     },
     /// Sound effects generation.
@@ -76,120 +80,47 @@ pub enum JobOperation {
     /// Image generation. Retain only the output checks needed after a restart.
     Image {
         /// Requested number of outputs, if specified.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         count: Option<u32>,
         /// Requested encoding, checked when inline MIME information is available.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         format: Option<crate::images::ImageFormat>,
     },
     /// Video generation.
     Video,
 }
 
-// Preserve the historical unit string "music" while storing explicit output counts.
 #[derive(Clone, Serialize, Deserialize)]
-#[serde(untagged)]
-enum OperationWire {
-    Counted(CountedOperation),
-    Legacy(LegacyOperation),
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum CountedOperation {
-    Music { count: u32 },
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum LegacyOperation {
-    Speech,
-    Transcription,
-    VoiceDesign {
-        transcript: Option<String>,
-    },
-    VoiceClone {
-        transcript: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        voice_id: Option<String>,
-    },
-    Music,
-    Sound,
-    Image {
-        count: Option<u32>,
-        format: Option<crate::images::ImageFormat>,
-    },
-    Video,
-}
-
-impl From<JobOperation> for OperationWire {
-    fn from(op: JobOperation) -> Self {
-        Self::Legacy(match op {
-            JobOperation::Speech => LegacyOperation::Speech,
-            JobOperation::Transcription => LegacyOperation::Transcription,
-            JobOperation::VoiceDesign { transcript } => LegacyOperation::VoiceDesign { transcript },
-            JobOperation::VoiceClone {
-                transcript,
-                voice_id,
-            } => LegacyOperation::VoiceClone {
-                transcript,
-                voice_id,
-            },
-            JobOperation::Music { count: Some(count) } => {
-                return Self::Counted(CountedOperation::Music { count });
-            }
-            JobOperation::Music { count: None } => LegacyOperation::Music,
-            JobOperation::Sound => LegacyOperation::Sound,
-            JobOperation::Image { count, format } => LegacyOperation::Image { count, format },
-            JobOperation::Video => LegacyOperation::Video,
-        })
-    }
-}
-
-impl From<OperationWire> for JobOperation {
-    fn from(op: OperationWire) -> Self {
-        match op {
-            OperationWire::Counted(CountedOperation::Music { count }) => {
-                Self::Music { count: Some(count) }
-            }
-            OperationWire::Legacy(legacy) => match legacy {
-                LegacyOperation::Speech => Self::Speech,
-                LegacyOperation::Transcription => Self::Transcription,
-                LegacyOperation::VoiceDesign { transcript } => Self::VoiceDesign { transcript },
-                LegacyOperation::VoiceClone {
-                    transcript,
-                    voice_id,
-                } => Self::VoiceClone {
-                    transcript,
-                    voice_id,
-                },
-                LegacyOperation::Music => Self::Music { count: None },
-                LegacyOperation::Sound => Self::Sound,
-                LegacyOperation::Image { count, format } => Self::Image { count, format },
-                LegacyOperation::Video => Self::Video,
-            },
-        }
-    }
+enum ReceiptVersion {
+    #[serde(rename = "1")]
+    V1,
 }
 
 /// Serializable job correlation. Restore only from a trusted private store.
 #[derive(Clone, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct JobReceipt {
+    version: ReceiptVersion,
     /// Remote job ID.
-    pub id: String,
+    pub(crate) id: String,
     /// Issuing provider.
-    pub provider: Provider,
+    pub(crate) provider: Provider,
     /// Exact model used for submission.
-    pub provider_model: String,
+    pub(crate) provider_model: String,
     /// Issuing capability and operation-specific decoding context.
-    pub operation: JobOperation,
+    pub(crate) operation: JobOperation,
     /// Optional provider status endpoint.
-    pub status_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) status_url: Option<String>,
     /// Optional provider result endpoint.
-    pub response_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) response_url: Option<String>,
     /// Optional provider cancellation endpoint.
-    pub cancel_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) cancel_url: Option<String>,
     /// Private, credential-sanitized provider metadata.
-    pub raw_metadata: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) raw_metadata: Option<Value>,
 }
 
 impl JobReceipt {
@@ -199,8 +130,9 @@ impl JobReceipt {
         provider: Provider,
         provider_model: String,
         operation: JobOperation,
-    ) -> Self {
-        Self {
+    ) -> Result<Self, ModelError> {
+        let receipt = Self {
+            version: ReceiptVersion::V1,
             id,
             provider,
             provider_model,
@@ -209,29 +141,114 @@ impl JobReceipt {
             response_url: None,
             cancel_url: None,
             raw_metadata: None,
-        }
+        };
+        receipt.check(&receipt.operation)?;
+        Ok(receipt)
     }
 
-    /// Verifies the receipt belongs to this provider, model and operation before network I/O.
-    pub(crate) fn validate(
+    /// Borrows the remote job ID.
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// Borrows the issuing provider.
+    pub fn provider(&self) -> &Provider {
+        &self.provider
+    }
+
+    /// Borrows the exact issuing model.
+    pub fn provider_model(&self) -> &str {
+        &self.provider_model
+    }
+
+    /// Borrows the operation and its recovery context.
+    pub fn operation(&self) -> &JobOperation {
+        &self.operation
+    }
+
+    /// Borrows the saved provider status URL, if present.
+    pub fn status_url(&self) -> Option<&str> {
+        self.status_url.as_deref()
+    }
+
+    /// Borrows the saved provider result URL, if present.
+    pub fn response_url(&self) -> Option<&str> {
+        self.response_url.as_deref()
+    }
+
+    /// Borrows the saved provider cancellation URL, if present.
+    pub fn cancel_url(&self) -> Option<&str> {
+        self.cancel_url.as_deref()
+    }
+
+    /// Borrows private provider metadata for recovery.
+    pub fn raw_metadata(&self) -> Option<&Value> {
+        self.raw_metadata.as_ref()
+    }
+
+    /// Attaches the optional status url. The adapter must validate the destination against its binding before use.
+    pub fn with_status_url(mut self, value: Option<String>) -> Self {
+        self.status_url = value;
+        self
+    }
+
+    /// Attaches the optional response url. The adapter must validate the destination against its binding before use.
+    pub fn with_response_url(mut self, value: Option<String>) -> Self {
+        self.response_url = value;
+        self
+    }
+
+    /// Attaches the optional cancel url. The adapter must validate the destination against its binding before use.
+    pub fn with_cancel_url(mut self, value: Option<String>) -> Self {
+        self.cancel_url = value;
+        self
+    }
+
+    /// Attaches the optional raw metadata. The adapter must sanitize provider metadata before saving.
+    pub fn with_raw_metadata(mut self, value: Option<Value>) -> Self {
+        self.raw_metadata = value;
+        self
+    }
+
+    /// Verifies the issuing provider, exact model and capability before a provider read.
+    /// The adapter remains responsible for checking origin and account.
+    pub fn validate(
         &self,
-        provider: Provider,
+        provider: &Provider,
         model: &str,
-        op: &JobOperation,
+        operation: &JobOperation,
     ) -> Result<(), ModelError> {
-        if matches!(self.operation, JobOperation::Music { count: Some(0) }) {
+        self.check(operation)?;
+        if &self.provider != provider || self.provider_model != model {
             return Err(ModelError::new(
                 ErrorKind::Validation,
-                "music receipt output count must be positive",
+                "job provider or model mismatch",
             ));
         }
-        if self.provider != provider
-            || self.provider_model != model
-            || std::mem::discriminant(&self.operation) != std::mem::discriminant(op)
-        {
+        Ok(())
+    }
+
+    /// Checks recovery data independently of provider binding.
+    pub(crate) fn check(&self, operation: &JobOperation) -> Result<(), ModelError> {
+        if self.id.trim().is_empty() || self.provider_model.trim().is_empty() {
             return Err(ModelError::new(
                 ErrorKind::Validation,
-                "job provider, model or operation mismatch",
+                "job ID and provider model must be nonblank",
+            ));
+        }
+        if std::mem::discriminant(&self.operation) != std::mem::discriminant(operation) {
+            return Err(ModelError::new(
+                ErrorKind::Validation,
+                "job operation mismatch",
+            ));
+        }
+        if matches!(
+            self.operation,
+            JobOperation::Music { count: Some(0) } | JobOperation::Image { count: Some(0), .. }
+        ) {
+            return Err(ModelError::new(
+                ErrorKind::Validation,
+                "job receipt output count must be positive",
             ));
         }
         Ok(())
@@ -247,6 +264,7 @@ impl fmt::Debug for JobReceipt {
 }
 
 /// Immediate typed output or an acknowledged job the caller can save.
+#[must_use]
 #[derive(Debug)]
 #[allow(
     clippy::large_enum_variant,
@@ -259,7 +277,18 @@ pub enum Submission<T> {
     Queued(JobReceipt),
 }
 
+impl<T> Submission<T> {
+    /// Takes the receipt if the provider queued the work. Immediate results return None.
+    pub fn into_receipt(self) -> Option<JobReceipt> {
+        match self {
+            Self::Queued(receipt) => Some(receipt),
+            Self::Complete(_) => None,
+        }
+    }
+}
+
 /// One verified provider observation. Errors reading the job are returned separately.
+#[must_use]
 #[derive(Debug)]
 pub enum JobStatus<T> {
     /// Accepted and waiting to execute.

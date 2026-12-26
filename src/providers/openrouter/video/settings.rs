@@ -23,11 +23,12 @@ pub(super) fn apply(
     };
     let roles = profile.map_or(&default_roles, |p| &p.roles);
     roles.check(request)?;
-    if request
-        .standalone_references()?
-        .iter()
-        .any(|r| matches!(r, VideoReference::Video(VideoData::Base64 { .. })))
-    {
+    if request.standalone_references()?.iter().any(|r| {
+        matches!(
+            r,
+            VideoReference::Video(VideoData::Base64 { .. } | VideoData::Bytes { .. })
+        )
+    }) {
         return Err(unsupported(
             "inline video guidance on this adapter; supply an HTTPS reference",
         ));

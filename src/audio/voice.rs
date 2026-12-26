@@ -7,16 +7,15 @@ use serde::{Deserialize, Serialize};
 mod tests;
 
 /// Encoded reference recording and, when known, its exact spoken transcript.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VoiceSample {
-    #[serde(flatten, with = "super::generation::source_wire")]
     audio: AudioData,
     /// Exact reference words; required only by adapters that need them.
     pub transcript: Option<String>,
 }
 
 /// Serializable voice identity. Credentials and persistence belong to the caller.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct Voice {
     /// Adapter-defined provider/model compatibility namespace, not a routing URL.
@@ -26,7 +25,7 @@ pub struct Voice {
 }
 
 /// Distinguishes provider-owned identities from caller-owned conditioning material.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "value", rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum VoiceData {
@@ -123,11 +122,7 @@ pub(crate) fn invalid(message: &str) -> ModelError {
 
 /// Validates object-shaped provider configuration before any paid operation.
 pub(crate) fn validate_config(config: Option<&serde_json::Value>) -> Result<(), ModelError> {
-    crate::registry::prepare::native(config)?;
-    if config.is_some_and(|value| !value.is_object()) {
-        return Err(invalid("provider_config must be an object"));
-    }
-    Ok(())
+    crate::registry::prepare::native(config)
 }
 
 impl VoiceSample {
@@ -155,3 +150,5 @@ impl Voice {
         Self { scope, data }
     }
 }
+
+crate::core::debug::private_debug!(VoiceSample, Voice, VoiceData);

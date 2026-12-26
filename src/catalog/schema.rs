@@ -1,5 +1,6 @@
 use crate::audio::{
-    music::MusicTranslator, sound::SoundTranslator, speech::SpeechTranslator, stt::SttTranslator,
+    music::MusicTranslator, sound::SoundTranslator, speech::SpeechTranslator,
+    transcription::TranscriptionTranslator,
 };
 use crate::images::ImageTranslator;
 use crate::video::VideoTranslator;
@@ -51,7 +52,7 @@ pub enum TranslatorDefinition {
     /// Speech synthesis and conversion mapping.
     Speech(SpeechTranslator),
     /// Speech transcription mapping.
-    Transcription(SttTranslator),
+    Transcription(TranscriptionTranslator),
     /// Sound effects mapping.
     Sound(SoundTranslator),
     /// Music generation mapping.
@@ -79,7 +80,7 @@ definitions!(
     Image(ImageTranslator),
     Video(VideoTranslator),
     Speech(SpeechTranslator),
-    Transcription(SttTranslator),
+    Transcription(TranscriptionTranslator),
     Sound(SoundTranslator),
     Music(MusicTranslator)
 );

@@ -1,9 +1,9 @@
 //! Public metadata contract for external adapters and previously stored results.
 use modelcogs::audio::{
-    generation::AudioResponse, stt::SttResponse, tts::TtsResponse,
+    generation::AudioResponse, speech::SpeechResponse, transcription::TranscriptionResponse,
     voice_design::VoiceDesignResponse,
 };
-use modelcogs::embeddings::EmbedResponse;
+use modelcogs::embeddings::EmbeddingResponse;
 use modelcogs::images::ImageResponse;
 use modelcogs::llm::{LlmOutput, LlmResponse};
 use modelcogs::video::VideoResponse;
@@ -15,12 +15,12 @@ use serde_json::json;
 fn all_generation_results_implement_metadata() {
     fn response<T: GenerationMetadata>() {}
     response::<LlmResponse>();
-    response::<EmbedResponse>();
+    response::<EmbeddingResponse>();
     response::<ImageResponse>();
     response::<VideoResponse>();
     response::<AudioResponse>();
-    response::<TtsResponse>();
-    response::<SttResponse>();
+    response::<SpeechResponse>();
+    response::<TranscriptionResponse>();
     response::<VoiceDesignResponse>();
 }
 
@@ -56,7 +56,7 @@ fn external_adapter_and_stored_result_roundtrip() {
 /// Existing public LLM fields remain the authority for reported model and tokens.
 #[test]
 fn existing_fields_and_metadata_agree() {
-    let mut llm = LlmResponse::new(Provider::OpenRouter, LlmOutput::Output(json!("hello")));
+    let mut llm = LlmResponse::new(Provider::OpenRouter, LlmOutput::Text("hello".into()));
     llm.provider_model = Some("actual".into());
     llm.usage = Some(TokenUsage::new().with_input(1));
     assert_eq!(llm.provider_model(), Some("actual"));
@@ -92,16 +92,32 @@ async fn fetch_cost_uses_reported_values_first() {
             .with_provider_cost(zero.clone());
         let result: &dyn GenerationMetadata = &response;
         assert_eq!(
-            result.fetch_provider_cost().await.unwrap().as_ref(),
+            modelcogs::registry::ProviderRegistry::with_builtin_transports()
+                .fetch_provider_cost(result)
+                .await
+                .unwrap()
+                .as_ref(),
             Some(&zero)
         );
         assert_eq!(result.provider_cost(), Some(&zero));
     }
-    let llm = LlmResponse::new(Provider::Anthropic, LlmOutput::Output(json!("ok")))
+    let llm = LlmResponse::new(Provider::Anthropic, LlmOutput::Text("ok".into()))
         .with_provider_request_id("req-1");
-    assert!(llm.fetch_provider_cost().await.unwrap().is_none());
+    assert!(
+        modelcogs::registry::ProviderRegistry::with_builtin_transports()
+            .fetch_provider_cost(&llm)
+            .await
+            .unwrap()
+            .is_none()
+    );
     let unidentified = ImageResponse::new(vec![]).with_provider(Provider::Fal);
-    assert!(unidentified.fetch_provider_cost().await.unwrap().is_none());
+    assert!(
+        modelcogs::registry::ProviderRegistry::with_builtin_transports()
+            .fetch_provider_cost(&unidentified)
+            .await
+            .unwrap()
+            .is_none()
+    );
 }
 
 /// A fal generation can succeed without billing credentials; only the explicit lookup needs one.
@@ -124,7 +140,10 @@ async fn missing_fal_billing_key_is_a_lookup_error() {
         .with_provider(Provider::Fal)
         .with_provider_request_id("req-1");
     assert!(image.provider_cost().is_none());
-    let error = image.fetch_provider_cost().await.unwrap_err();
+    let error = modelcogs::registry::ProviderRegistry::with_builtin_transports()
+        .fetch_provider_cost(&image)
+        .await
+        .unwrap_err();
     assert_eq!(error.kind(), modelcogs::ErrorKind::Validation);
     assert_eq!(error.provider(), Some(&Provider::Fal));
     assert!(error.message().contains("FAL_BILLING_KEY"));

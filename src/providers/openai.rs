@@ -1,5 +1,5 @@
-use crate::audio::stt::SttBackend;
-use crate::audio::tts::TtsBackend;
+use crate::audio::speech::SpeechBackend;
+use crate::audio::transcription::TranscriptionBackend;
 use crate::core::error::http;
 use crate::llm::LlmBackend;
 mod measurement;
@@ -9,10 +9,12 @@ use reqwest::Client as HttpClient;
 use reqwest::multipart::{Form, Part};
 use serde_json::{Value, json};
 
-use crate::audio::stt::{SttClient, SttOptions, SttRequest, SttResponse};
-use crate::audio::tts::{TtsClient, TtsOptions, TtsRequest, TtsResponse};
+use crate::audio::speech::{SpeechClient, SpeechOptions, SpeechRequest, SpeechResponse};
+use crate::audio::transcription::{
+    TranscriptionClient, TranscriptionOptions, TranscriptionRequest, TranscriptionResponse,
+};
 use crate::embeddings::{
-    EmbedRequest, EmbedResponse, EmbeddingBackend, EmbeddingClient, EmbeddingOptions,
+    EmbeddingBackend, EmbeddingClient, EmbeddingOptions, EmbeddingRequest, EmbeddingResponse,
 };
 
 use crate::llm::{
@@ -49,16 +51,19 @@ pub fn new_embedding_client(
     Ok(EmbeddingClient::from_backend(client))
 }
 
-pub fn new_tts_client(url: &ModelUrl, options: TtsOptions) -> Result<TtsClient, ModelError> {
-    Ok(TtsClient::from_backend(build_client(
+pub fn new_tts_client(url: &ModelUrl, options: SpeechOptions) -> Result<SpeechClient, ModelError> {
+    Ok(SpeechClient::from_backend(build_client(
         url,
         LlmOptions::default(),
         options.provider_config,
     )?))
 }
 
-pub fn new_stt_client(url: &ModelUrl, options: SttOptions) -> Result<SttClient, ModelError> {
-    Ok(SttClient::from_backend(build_client(
+pub fn new_stt_client(
+    url: &ModelUrl,
+    options: TranscriptionOptions,
+) -> Result<TranscriptionClient, ModelError> {
+    Ok(TranscriptionClient::from_backend(build_client(
         url,
         LlmOptions::default(),
         options.provider_config,
@@ -85,13 +90,11 @@ fn build_client(
 }
 
 impl LlmBackend for OpenAiClient {
-    async fn execute_stream<'a>(
-        &'a self,
-        messages: &[Message],
-    ) -> Result<crate::llm::LlmStream<'a>, ModelError> {
-        LlmBackend::execute_stream_with_headers(self, messages, &::http::HeaderMap::new()).await
+    fn supports_stream_headers(&self) -> bool {
+        true
     }
-    async fn execute_stream_with_headers<'a>(
+
+    async fn stream<'a>(
         &'a self,
         messages: &[Message],
         headers: &::http::HeaderMap,
@@ -121,13 +124,11 @@ impl LlmBackend for OpenAiClient {
             })
     }
 
-    async fn count_tokens(
-        &self,
-        messages: &[Message],
-    ) -> Result<crate::llm::TokenCount, ModelError> {
-        LlmBackend::count_tokens_with_headers(self, messages, &::http::HeaderMap::new()).await
+    fn supports_count_tokens_headers(&self) -> bool {
+        true
     }
-    async fn count_tokens_with_headers(
+
+    async fn count_tokens(
         &self,
         messages: &[Message],
         headers: &::http::HeaderMap,
@@ -150,14 +151,11 @@ impl LlmBackend for OpenAiClient {
             })
     }
 
-    async fn count_content_tokens(
-        &self,
-        content: &str,
-    ) -> Result<crate::llm::TokenCount, ModelError> {
-        LlmBackend::count_content_tokens_with_headers(self, content, &::http::HeaderMap::new())
-            .await
+    fn supports_count_content_tokens_headers(&self) -> bool {
+        true
     }
-    async fn count_content_tokens_with_headers(
+
+    async fn count_content_tokens(
         &self,
         content: &str,
         headers: &::http::HeaderMap,
@@ -171,11 +169,11 @@ impl LlmBackend for OpenAiClient {
             })
     }
 
-    /// Dispatches a validated request and rejects token-limited output before interpreting it.
-    async fn execute(&self, messages: &[Message]) -> Result<LlmResponse, ModelError> {
-        LlmBackend::execute_with_headers(self, messages, &::http::HeaderMap::new()).await
+    fn supports_execute_headers(&self) -> bool {
+        true
     }
-    async fn execute_with_headers(
+
+    async fn execute(
         &self,
         messages: &[Message],
         headers: &::http::HeaderMap,
@@ -221,14 +219,15 @@ impl LlmBackend for OpenAiClient {
 }
 
 impl EmbeddingBackend for OpenAiClient {
-    async fn embed(&self, request: &EmbedRequest) -> Result<EmbedResponse, ModelError> {
-        EmbeddingBackend::embed_with_headers(self, request, &::http::HeaderMap::new()).await
+    fn supports_embed_headers(&self) -> bool {
+        true
     }
-    async fn embed_with_headers(
+
+    async fn embed(
         &self,
-        request: &EmbedRequest,
+        request: &EmbeddingRequest,
         headers: &::http::HeaderMap,
-    ) -> Result<EmbedResponse, ModelError> {
+    ) -> Result<EmbeddingResponse, ModelError> {
         use crate::embeddings::contract as embedding;
         let input = if let Some(policy) = self.embedding_translator.as_deref() {
             if request.truncate.is_some() {
@@ -272,7 +271,7 @@ impl EmbeddingBackend for OpenAiClient {
 
 impl OpenAiClient {
     /// Builds the model-bound speech payload for offline validation and submission.
-    fn speech_payload(&self, request: &TtsRequest) -> Result<Value, ModelError> {
+    fn speech_payload(&self, request: &SpeechRequest) -> Result<Value, ModelError> {
         super::speech::payload(
             Provider::OpenAi,
             &self.model,
@@ -290,22 +289,20 @@ impl OpenAiClient {
     }
 }
 
-impl TtsBackend for OpenAiClient {
-    fn validate(&self, request: &TtsRequest) -> Result<(), ModelError> {
+impl SpeechBackend for OpenAiClient {
+    fn validate(&self, request: &SpeechRequest) -> Result<(), ModelError> {
         self.speech_payload(request).map(drop)
     }
-    /// Sends speech synthesis input and returns audio bytes or a provider error.
+
+    fn supports_submit_headers(&self) -> bool {
+        true
+    }
+
     async fn submit(
         &self,
-        request: &TtsRequest,
-    ) -> Result<crate::Submission<TtsResponse>, ModelError> {
-        TtsBackend::submit_with_headers(self, request, &::http::HeaderMap::new()).await
-    }
-    async fn submit_with_headers(
-        &self,
-        request: &TtsRequest,
+        request: &SpeechRequest,
         headers: &::http::HeaderMap,
-    ) -> Result<crate::Submission<TtsResponse>, ModelError> {
+    ) -> Result<crate::Submission<SpeechResponse>, ModelError> {
         let payload = self.speech_payload(request)?;
         let response = http::send(
             crate::provider_call::without_redirects(
@@ -334,7 +331,7 @@ impl OpenAiClient {
     /// Resolves the portable transcription control locally, retaining native-only access to other models.
     fn transcription_language<'a>(
         &'a self,
-        request: &'a SttRequest,
+        request: &'a TranscriptionRequest,
     ) -> Result<Option<(&'a str, &'a str)>, ModelError> {
         crate::registry::prepare::native(self.provider_config.as_ref())?;
         crate::registry::prepare::native(request.provider_config.as_ref())?;
@@ -358,24 +355,21 @@ impl OpenAiClient {
     }
 }
 
-impl SttBackend for OpenAiClient {
-    fn validate(&self, request: &SttRequest) -> Result<(), ModelError> {
+impl TranscriptionBackend for OpenAiClient {
+    fn validate(&self, request: &TranscriptionRequest) -> Result<(), ModelError> {
         self.transcription_language(request)?;
         request.audio().inline_len().map(drop)
     }
 
-    /// Uploads audio for transcription and normalizes the returned text and metadata.
+    fn supports_submit_headers(&self) -> bool {
+        true
+    }
+
     async fn submit(
         &self,
-        request: &SttRequest,
-    ) -> Result<crate::Submission<SttResponse>, ModelError> {
-        SttBackend::submit_with_headers(self, request, &::http::HeaderMap::new()).await
-    }
-    async fn submit_with_headers(
-        &self,
-        request: &SttRequest,
+        request: &TranscriptionRequest,
         headers: &::http::HeaderMap,
-    ) -> Result<crate::Submission<SttResponse>, ModelError> {
+    ) -> Result<crate::Submission<TranscriptionResponse>, ModelError> {
         let language = self.transcription_language(request)?;
         let mut native = json_object_from(&self.provider_config);
         merge_json_object(&mut native, &request.provider_config);
@@ -412,7 +406,7 @@ impl SttBackend for OpenAiClient {
                     .and_then(Value::as_str)
                     .ok_or_else(|| ModelError::invalid("missing text", &response))?
                     .to_string();
-                Ok(SttResponse::new(text)
+                Ok(TranscriptionResponse::new(text)
                     .with_provider(crate::Provider::OpenAi)
                     .with_raw_metadata(response))
             },
@@ -676,7 +670,7 @@ fn map_response(response: Value, wants_json_output: bool) -> Result<LlmResponse,
     ))?;
     Ok(LlmResponse::new(
         Provider::OpenAi,
-        LlmOutput::Output(decode_output_text(&text, wants_json_output)?),
+        decode_output_text(&text, wants_json_output)?,
     )
     .with_usage(usage)
     .with_provider_model(provider_model)
@@ -775,7 +769,10 @@ fn usage_from_value(value: &Value) -> TokenUsage {
 mod tests;
 
 /// Validates unique indices and restores input order before accepting a batch.
-fn decode_embeddings(raw: Value, request: &EmbedRequest) -> Result<EmbedResponse, ModelError> {
+fn decode_embeddings(
+    raw: Value,
+    request: &EmbeddingRequest,
+) -> Result<EmbeddingResponse, ModelError> {
     use crate::embeddings::contract as embedding;
     let data = raw["data"]
         .as_array()

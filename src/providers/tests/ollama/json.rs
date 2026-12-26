@@ -11,7 +11,7 @@ async fn json_input_and_output_round_trip() {
     let output = json!({"city":"Pune","name":"Ada"});
     let (base, requests) = serve(200, response(json!({"content":output.to_string()}), "stop"));
     let client = LlmOptions::default()
-        .with_thinking(Some(ThinkingLevel::Off))
+        .with_thinking(ThinkingLevel::Off)
         .with_input_schema(json!({"type":"object","properties":{"name":{"type":"string"}}}))
         .with_output_schema(json!({"type":"object","properties":{"city":{"type":"string"}}}))
         .create(&format!("ollama:///model?base_url={base}"))
@@ -22,7 +22,7 @@ async fn json_input_and_output_round_trip() {
         .execute(std::slice::from_ref(&input_message))
         .await
         .unwrap();
-    assert!(matches!(result.output,LlmOutput::Output(v) if v==output));
+    assert!(matches!(result.output,LlmOutput::Json(v) if v==output));
     let wire = requests.try_recv().unwrap();
     let payload: Value = serde_json::from_str(wire.split_once("\r\n\r\n").unwrap().1).unwrap();
     assert_eq!(payload["messages"][1]["content"], input_message.content);
@@ -44,7 +44,7 @@ fn valid_json_content_is_preserved() {
     let opts = options(ToolChoice::Auto).with_response_format(ResponseFormat::Json);
     for text in [value.to_string(), format!("```json\n{value}\n```")] {
         let result = map_response(response(json!({"content":text}), "stop"), &opts).unwrap();
-        assert!(matches!(result.output,LlmOutput::Output(v) if v==value));
+        assert!(matches!(result.output,LlmOutput::Json(v) if v==value));
     }
 }
 
@@ -155,7 +155,7 @@ async fn exit_tool_json_output_survives_validation() {
         .await
         .unwrap();
     let result = client.execute(&[Message::user("answer")]).await.unwrap();
-    assert!(matches!(result.output,LlmOutput::Output(v) if v==json!({"answer":42})));
+    assert!(matches!(result.output,LlmOutput::Json(v) if v==json!({"answer":42})));
 }
 
 /// Caller serialization failures remain explicit, without producing a partial input message.
@@ -189,7 +189,7 @@ async fn scalar_exit_tool_output_survives_wire_validation() {
         .await
         .unwrap();
     let result = client.execute(&[Message::user("answer")]).await.unwrap();
-    assert!(matches!(result.output, LlmOutput::Output(value) if value == "OK"));
+    assert!(matches!(result.output, LlmOutput::Json(value) if value == "OK"));
     let wire = requests.try_recv().unwrap();
     let payload: Value = serde_json::from_str(wire.split_once("\r\n\r\n").unwrap().1).unwrap();
     let final_tool = payload["tools"]

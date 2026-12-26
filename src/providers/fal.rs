@@ -27,7 +27,7 @@ use crate::core::ModelError;
 use crate::core::{ModelUrl, Provider};
 use crate::images::{ImageClient, ImageData, ImageOptions, ImageRequest, ImageResponse};
 #[cfg(test)]
-use crate::video::{VideoData, VideoJobStatus};
+use crate::video::{VideoData, VideoEventStatus};
 
 const DEFAULT_BASE_URL: &str = "https://fal.run";
 const DEFAULT_QUEUE_BASE_URL: &str = "https://queue.fal.run";
@@ -198,11 +198,13 @@ impl<const CUSTOM: bool> ImageBackend
         self.translate(&plan, request.provider_config(), "image generation", true)
             .map(drop)
     }
-    async fn generate_image(&self, request: &ImageRequest) -> Result<ImageResponse, ModelError> {
-        ImageBackend::generate_image_with_headers(self, request, &::http::HeaderMap::new()).await
-    }
+
     /// Binds the target model on standard image requests and checks the decoded output.
-    async fn generate_image_with_headers(
+    fn supports_generate_and_wait_headers(&self) -> bool {
+        true
+    }
+
+    async fn generate_and_wait(
         &self,
         request: &ImageRequest,
         headers: &::http::HeaderMap,

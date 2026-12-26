@@ -18,7 +18,7 @@ pub(super) fn translate(
     let (request, count) = plan.parts();
     let settings = request.settings();
     let masked = request.masked_edit().is_some();
-    let portable = count != 0 || !settings.is_empty() || masked;
+    let portable = count != 0 || settings.has_portable_controls() || masked;
     if let Some(profile) = profile {
         validate(profile, request, count, fields, portable)?;
         if portable {

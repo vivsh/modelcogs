@@ -35,7 +35,7 @@ async fn routes_native_image_models_and_excludes_thought_images() {
         ]));
         let (base, requests) = serve(200, raw.clone());
         let response = client(&base, model, ImageOptions::default())
-            .generate_image(&ImageRequest::new("A blue bird".into()))
+            .generate_and_wait(&ImageRequest::new("A blue bird"))
             .await
             .unwrap();
         assert_eq!(response.images.len(), 2);
@@ -67,14 +67,14 @@ async fn typed_size_overrides_native_size() {
     let options = ImageOptions::default().with_provider_config(
         json!({"generationConfig":{"imageConfig":{"aspectRatio":"1:1", "imageSize":"1K"}}}),
     );
-    let request = ImageRequest::new("A blue bird".into())
-        .with_size("4K".into())
+    let request = ImageRequest::new("A blue bird")
+        .with_canvas(crate::images::Canvas::NativeSize { label: "4K".into() })
         .with_provider_config(
             json!({"generationConfig":{"imageConfig":{"aspectRatio":"16:9", "imageSize":"2K"}}}),
         );
     let original = request.clone();
     client(&base, "gemini-3-pro-image", options)
-        .generate_image(&request)
+        .generate_and_wait(&request)
         .await
         .unwrap();
     assert_eq!(
@@ -96,41 +96,47 @@ async fn validates_image_model_options_and_prompt() {
     for (model, request) in [
         (
             "gemini-2.5-flash-image",
-            ImageRequest::new("bird".into()).with_size("1K".into()),
+            ImageRequest::new("bird")
+                .with_canvas(crate::images::Canvas::NativeSize { label: "1K".into() }),
         ),
         (
             "gemini-3.1-flash-lite-image",
-            ImageRequest::new("bird".into()).with_size("2K".into()),
+            ImageRequest::new("bird")
+                .with_canvas(crate::images::Canvas::NativeSize { label: "2K".into() }),
         ),
         (
             "gemini-nano-banana-2.1",
-            ImageRequest::new("bird".into()).with_size("512".into()),
+            ImageRequest::new("bird").with_canvas(crate::images::Canvas::NativeSize {
+                label: "512".into(),
+            }),
         ),
         (
             "gemini-3-pro-image",
-            ImageRequest::new("bird".into()).with_size("1024x1024".into()),
+            ImageRequest::new("bird").with_canvas(crate::images::Canvas::NativeSize {
+                label: "1024x1024".into(),
+            }),
         ),
-        ("gemini-3-pro-image", ImageRequest::new(" ".into())),
+        ("gemini-3-pro-image", ImageRequest::new(" ")),
         (
             "gemini-3-pro-image",
-            ImageRequest::new("bird".into()).with_provider_config(
+            ImageRequest::new("bird").with_provider_config(
                 json!({"generationConfig":{"imageConfig":{"aspectRatio":"1:8"}}}),
             ),
         ),
         (
             "gemini-3-pro-image",
-            ImageRequest::new("bird".into())
+            ImageRequest::new("bird")
                 .with_provider_config(json!({"reference_image":"https://example.com/private"})),
         ),
         (
             "gemini-3-pro-image",
-            ImageRequest::new("bird".into())
+            ImageRequest::new("bird")
                 .with_provider_config(json!({"generationConfig":{"responseModalities":["TEXT"]}})),
         ),
     ] {
         assert_eq!(
             client(&base, model, ImageOptions::default())
-                .generate_image(&request)
+                .generate_and_wait(&request)
                 .await
                 .unwrap_err()
                 .kind(),
@@ -169,7 +175,7 @@ async fn rejects_malformed_image_output_with_evidence() {
         let raw = reply(parts);
         let (base, requests) = serve(200, raw.clone());
         let error = client(&base, "gemini-3-pro-image", ImageOptions::default())
-            .generate_image(&ImageRequest::new("bird".into()))
+            .generate_and_wait(&ImageRequest::new("bird"))
             .await
             .unwrap_err();
         assert_eq!(error.kind(), ErrorKind::InvalidResponse);
@@ -191,7 +197,7 @@ async fn normalizes_image_provider_failures() {
             json!({"error":{"code":status, "message":"gemini-image-test-key rejected"}}),
         );
         let error = client(&base, "gemini-3-pro-image", ImageOptions::default())
-            .generate_image(&ImageRequest::new("bird".into()))
+            .generate_and_wait(&ImageRequest::new("bird"))
             .await
             .unwrap_err();
         assert_eq!(

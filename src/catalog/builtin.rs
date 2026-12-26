@@ -419,7 +419,7 @@ impl ModelCatalog {
         use super::{
             NativeSpeechMapping, SpeechControls, SpeechFormats, SpeechSpeed, TranscriptionLanguage,
         };
-        use crate::audio::tts::TtsFormat::*;
+        use crate::audio::generation::AudioFormat::*;
         use crate::registry::FieldPath;
         use ProtocolPreset::*;
         let speech = |preset, mapping| {
@@ -433,7 +433,7 @@ impl ModelCatalog {
                 range: min..=max,
             })
         };
-        let formats = |encodings: &[crate::audio::tts::TtsFormat]| {
+        let formats = |encodings: &[crate::audio::generation::AudioFormat]| {
             Some(SpeechFormats {
                 field: "response_format".into(),
                 values: encodings.iter().map(|v| (*v, v.as_str().into())).collect(),
@@ -651,7 +651,7 @@ impl ModelCatalog {
             FalSpeechMapping, NativeSpeechMapping, SpeechControls, SpeechEmbeddingMapping,
             SpeechFormats, SpeechReferenceMapping, SpeechSpeed,
         };
-        use crate::audio::tts::TtsFormat::*;
+        use crate::audio::generation::AudioFormat::*;
         use crate::registry::FieldPath;
         use serde_json::json;
         let speed = |field: FieldPath, min, max| {
@@ -660,9 +660,10 @@ impl ModelCatalog {
                 range: min..=max,
             })
         };
-        let formats = |field: FieldPath, values: Vec<(crate::audio::tts::TtsFormat, String)>| {
-            Some(SpeechFormats { field, values })
-        };
+        let formats =
+            |field: FieldPath, values: Vec<(crate::audio::generation::AudioFormat, String)>| {
+                Some(SpeechFormats { field, values })
+            };
         let bind = |fal, controls| {
             let mut binding = super::ProtocolBinding::new(ProtocolPreset::FalSpeech);
             binding.parameters.speech = Some(NativeSpeechMapping {
@@ -1892,7 +1893,7 @@ impl ModelCatalog {
         catalog = Self::builtin_audio(catalog, selection);
         use crate::audio::{
             music::MusicTranslator, sound::SoundTranslator, speech::SpeechTranslator,
-            stt::SttTranslator,
+            transcription::TranscriptionTranslator,
         };
         use crate::images::{ImageFormat, ImageLimits};
         use crate::registry::{CanvasMapping, ExactCanvasLimits, SizeEncoding};
@@ -2546,7 +2547,7 @@ impl ModelCatalog {
             selection,
             "wave-whisper",
             || {
-                SttTranslator::transcribe("audio")
+                TranscriptionTranslator::transcribe("audio")
                     .with_language_map(
                         "language",
                         WHISPER_CODES
@@ -2565,7 +2566,7 @@ impl ModelCatalog {
             selection,
             "wave-lyrics",
             || {
-                SttTranslator::transcribe("audio")
+                TranscriptionTranslator::transcribe("audio")
                     .with_result(TextResult::single_item_field("outputs", "lyrics"))
             },
             &["wavespeed:///wavespeed-ai/heartmula/transcribe-lyrics"],
@@ -2573,7 +2574,7 @@ impl ModelCatalog {
         catalog.builtin_models(
             selection,
             "wave-scribe",
-            || SttTranslator::transcribe("audio").with_language("language_code"),
+            || TranscriptionTranslator::transcribe("audio").with_language("language_code"),
             &[
                 "wavespeed:///elevenlabs/scribe-v2",
                 "wavespeed:///elevenlabs/scribe-v3",

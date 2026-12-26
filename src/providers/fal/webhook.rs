@@ -3,7 +3,7 @@ use super::{FalClient, video};
 use crate::core::error::http as transport;
 use crate::core::{ErrorBody, ErrorKind, ModelError, Provider};
 use crate::providers::webhook_keys::{decode_keys, hex_signature};
-use crate::video::{VideoEvent, VideoJobStatus};
+use crate::video::{VideoEvent, VideoEventStatus};
 use ed25519_dalek::{Signature, VerifyingKey};
 use http::HeaderMap;
 use serde_json::Value;
@@ -216,7 +216,7 @@ fn success<const CUSTOM: bool>(
     >,
     request_id: &str,
     raw: Value,
-) -> Result<VideoJobStatus, ModelError> {
+) -> Result<VideoEventStatus, ModelError> {
     if raw.get("error").is_some_and(|value| !value.is_null()) {
         return Err(ModelError::invalid(
             "webhook OK contains contradictory error details",
@@ -234,7 +234,7 @@ fn success<const CUSTOM: bool>(
         ));
     }
     let mut status = video::completed_video(payload.clone(), client)?;
-    if let VideoJobStatus::Succeeded { response } = &mut status {
+    if let VideoEventStatus::Succeeded { response } = &mut status {
         response.provider_request_id = Some(request_id.to_owned());
         response.raw_metadata = Some(raw);
     }

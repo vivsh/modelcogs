@@ -9,10 +9,10 @@ fn saved_requests_and_receipts_keep_their_wire_forms() {
     assert_eq!(serde_json::to_vec(&request).unwrap(), REQUEST);
     assert_eq!(serde_json::to_vec(&receipt).unwrap(), RECEIPT);
     for wire in [
-        r#""music""#,
-        r#"{"music":{"count":2}}"#,
-        r#"{"voice_clone":{"transcript":null}}"#,
-        r#"{"voice_clone":{"transcript":"hello","voice_id":"agent"}}"#,
+        r#"{"kind":"music"}"#,
+        r#"{"kind":"music","count":2}"#,
+        r#"{"kind":"voice_clone"}"#,
+        r#"{"kind":"voice_clone","transcript":"hello","voice_id":"agent"}"#,
     ] {
         let op: JobOperation = serde_json::from_str(wire).unwrap();
         assert_eq!(serde_json::to_string(&op).unwrap(), wire);
@@ -39,12 +39,13 @@ async fn receipt_validation_precedes_poll_without_new_submission() {
     let client = mock
         .registry()
         .unwrap()
-        .image(model, Default::default())
+        .image_with(model, Default::default())
         .await
         .unwrap();
     let receipt: JobReceipt = serde_json::from_slice(RECEIPT).unwrap();
-    let mut wrong = receipt.clone();
-    wrong.operation = JobOperation::Video;
+    let mut wrong = serde_json::to_value(&receipt).unwrap();
+    wrong["operation"] = serde_json::json!({"kind":"video"});
+    let wrong: JobReceipt = serde_json::from_value(wrong).unwrap();
     assert!(client.poll(&wrong).await.is_err());
     assert!(mock.calls().unwrap().is_empty());
     assert!(matches!(
@@ -69,19 +70,14 @@ async fn unexpected_call_history_is_bounded_and_cannot_consume_a_step() {
     let client = mock
         .registry()
         .unwrap()
-        .image(model, Default::default())
+        .image_with(model, Default::default())
         .await
         .unwrap();
     for _ in 0..64 {
-        assert!(
-            client
-                .submit(&ImageRequest::new("sea".into()))
-                .await
-                .is_err()
-        );
+        assert!(client.submit(&ImageRequest::new("sea")).await.is_err());
     }
     assert_eq!(mock.calls().unwrap().len(), 32);
-    client
+    let _ = client
         .submit(&serde_json::from_slice(REQUEST).unwrap())
         .await
         .unwrap();
@@ -112,7 +108,7 @@ async fn missing_image_fails_the_requested_count() {
     let client = mock
         .registry()
         .unwrap()
-        .image(model, Default::default())
+        .image_with(model, Default::default())
         .await
         .unwrap();
     let receipt: JobReceipt = serde_json::from_slice(RECEIPT).unwrap();
@@ -175,11 +171,12 @@ async fn wrong_image_model_keeps_the_valid_poll_available_and_fails_verification
     let client = mock
         .registry()
         .unwrap()
-        .image(model, Default::default())
+        .image_with(model, Default::default())
         .await
         .unwrap();
-    let mut wrong = saved.clone();
-    wrong.provider_model = "other".into();
+    let mut wrong = serde_json::to_value(&saved).unwrap();
+    wrong["provider_model"] = "other".into();
+    let wrong: JobReceipt = serde_json::from_value(wrong).unwrap();
     assert!(client.poll(&wrong).await.is_err());
     assert!(matches!(
         client.poll(&saved).await.unwrap(),
@@ -199,4 +196,11 @@ async fn wrong_image_model_keeps_the_valid_poll_available_and_fails_verification
             .message()
             .contains("binding mismatch")
     );
+}
+
+#[test]
+fn saved_receipt_rejects_an_unknown_version() {
+    let mut saved: serde_json::Value = serde_json::from_slice(RECEIPT).unwrap();
+    saved["version"] = "2".into();
+    assert!(serde_json::from_value::<JobReceipt>(saved).is_err());
 }

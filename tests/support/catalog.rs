@@ -1,6 +1,6 @@
 //! Explicit compatibility registration for frozen 0.4.2 provider fixtures.
 pub fn registry() -> modelcogs::registry::ProviderRegistry {
-    let registry = modelcogs::registry::ProviderRegistry::with_builtins();
+    let registry = modelcogs::registry::ProviderRegistry::with_builtin_transports();
     #[cfg(feature = "builtin-catalog")]
     let registry = registry
         .with_catalog(&modelcogs::catalog::ModelCatalog::builtin())

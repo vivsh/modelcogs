@@ -57,9 +57,9 @@ async fn embedding_errors_match_across_adapters() {
             .await
             .unwrap();
         let error = client
-            .embed(&crate::embeddings::EmbedRequest {
+            .embed(&crate::embeddings::EmbeddingRequest {
                 input: vec!["hello".into()],
-                ..Default::default()
+                ..crate::embeddings::EmbeddingRequest::batch(std::iter::empty::<String>())
             })
             .await
             .unwrap_err();

@@ -47,15 +47,6 @@ fn builtin<'a>(provider: &Provider, id: &'a str) -> Lookup<'a> {
     }
 }
 
-/// Existing standalone lookup uses the same normalized decision.
-pub(crate) fn fetch_default(metadata: &(impl GenerationMetadata + ?Sized)) -> Lookup<'_> {
-    match target(metadata) {
-        CostTarget::Reported(cost) => Box::pin(std::future::ready(Ok(Some(cost)))),
-        CostTarget::Lookup(provider, id) => builtin(provider, id),
-        CostTarget::Missing => Box::pin(std::future::ready(Ok(None))),
-    }
-}
-
 impl ProviderRegistry {
     /// Registers one explicit billing backend for a provider. Duplicate bindings fail.
     pub fn with_billing_backend(

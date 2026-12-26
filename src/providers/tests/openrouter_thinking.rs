@@ -15,7 +15,7 @@ async fn thinking_levels_reach_wire() {
     ] {
         let (base, requests) = serve(200, success());
         let client = LlmOptions::default()
-            .with_thinking(level)
+            .with_optional_thinking_for_test(level)
             .create(&url(&base, ""))
             .await
             .unwrap();
@@ -48,7 +48,7 @@ async fn url_precedence_reaches_wire() {
     ] {
         let (base, requests) = serve(200, success());
         let client = LlmOptions::default()
-            .with_thinking(level)
+            .with_optional_thinking_for_test(level)
             .create(&url(&base, query))
             .await
             .unwrap();
@@ -72,7 +72,7 @@ fn thinking_preserves_other_payload_fields() {
             parameters: json!({"type":"object"}),
         }]);
     let messages = [Message::user("extract")];
-    let baseline = build_payload("model", &options, &messages, true);
+    let baseline = build_payload(&Provider::OpenRouter, "model", &options, &messages, true);
     for level in [
         ThinkingLevel::Off,
         ThinkingLevel::Low,
@@ -81,8 +81,9 @@ fn thinking_preserves_other_payload_fields() {
         ThinkingLevel::XHigh,
     ] {
         let mut wire = build_payload(
+            &Provider::OpenRouter,
             "model",
-            &options.clone().with_thinking(Some(level)),
+            &options.clone().with_thinking(level),
             &messages,
             true,
         );
@@ -98,7 +99,7 @@ async fn rejected_effort_preserves_error() {
         let body = json!({"error":{"code":400,"message":"model does not support requested reasoning effort"},"request_id":"rejected-effort"});
         let (base, requests) = serve(400, body.clone());
         let client = LlmOptions::default()
-            .with_thinking(Some(level.clone()))
+            .with_thinking(level.clone())
             .create(&url(&base, ""))
             .await
             .unwrap();
@@ -134,7 +135,7 @@ fn thinking_does_not_inflate_prompt_estimates() {
     url.api_key = Some("test".into());
     let baseline = new_client(&url, LlmOptions::default()).unwrap();
     for level in [ThinkingLevel::Off, ThinkingLevel::XHigh] {
-        let client = new_client(&url, LlmOptions::default().with_thinking(Some(level))).unwrap();
+        let client = new_client(&url, LlmOptions::default().with_thinking(level)).unwrap();
         assert_eq!(
             client.estimate_tokens(&messages).unwrap(),
             baseline.estimate_tokens(&messages).unwrap()

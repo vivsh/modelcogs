@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Explicit operation inputs; typed variants require compatible endpoints.
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Clone, Serialize, Deserialize, Default)]
 #[serde(tag = "type", rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum VideoInput {
@@ -47,12 +47,8 @@ pub enum VideoInput {
         /// Playback timing for the tracks.
         order: DialogueOrder,
     },
-    /// Prompt with ordered guidance. Retained for existing callers and saved requests.
-    /// New callers can add references with [VideoRequest::with_reference].
-    ReferenceToVideo {
-        /// Guidance assets in prompt order; mixed media types require a compatible route.
-        references: Vec<VideoReference>,
-    },
+    /// Prompt with the ordered guidance supplied on the request.
+    ReferenceToVideo,
     /// Transfer a driving performance to a character image.
     MotionTransfer {
         /// Character appearance and composition.
@@ -163,14 +159,14 @@ pub enum LipSyncMode {
 }
 
 /// Caller-owned generation request; ModelCogs does not upload files or retain inputs.
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Clone, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct VideoRequest {
     /// The selected route determines whether a prompt is required, optional or forbidden.
     pub(crate) prompt: String,
     /// Generation operation and its media.
     pub(crate) input: VideoInput,
-    /// Additional guidance. Legacy ReferenceToVideo requests retain their list in the input.
+    /// Ordered guidance shared by input modes that support it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) references: Vec<VideoReference>,
     #[serde(default, skip_serializing_if = "ReferenceOrder::is_ordered")]
@@ -179,7 +175,7 @@ pub struct VideoRequest {
     pub(crate) webhook_url: Option<String>,
     /// Object-shaped native controls overriding client defaults.
     pub(crate) provider_config: Option<Value>,
-    /// Portable output controls, absent in older saved requests.
+    /// Portable output controls for this call.
     #[serde(default, skip_serializing_if = "VideoSettings::is_empty")]
     pub(crate) settings: VideoSettings,
 }
@@ -191,8 +187,6 @@ pub struct VideoSettings {
     duration_seconds: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     canvas: Option<Canvas>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    resolution: Option<ResolutionTier>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     generate_audio: Option<bool>,
 }
@@ -212,19 +206,17 @@ impl VideoSettings {
         self.canvas = Some(canvas);
         self
     }
-    /// Returns the requested output geometry, if set.
-    pub fn canvas(&self) -> Option<Canvas> {
-        self.canvas
+    /// Borrows the requested canvas.
+    pub fn canvas(&self) -> Option<&Canvas> {
+        self.canvas.as_ref()
     }
-    /// Requests a model-defined resolution tier, independently of aspect ratio.
-    pub fn with_resolution(mut self, resolution: ResolutionTier) -> Self {
-        self.resolution = Some(resolution);
-        self
+    pub(crate) fn geometry(&self) -> Option<&Canvas> {
+        self.canvas().filter(|canvas| canvas.has_geometry())
     }
-    /// Returns the requested resolution tier, if specified.
-    pub fn resolution(&self) -> Option<&ResolutionTier> {
-        self.resolution.as_ref()
+    pub(crate) fn resolution(&self) -> Option<&ResolutionTier> {
+        self.canvas().and_then(Canvas::resolution)
     }
+
     /// Explicitly enables or disables provider-generated audio.
     pub fn with_generate_audio(mut self, generate: bool) -> Self {
         self.generate_audio = Some(generate);
@@ -235,18 +227,22 @@ impl VideoSettings {
         self.generate_audio
     }
     pub(crate) fn is_empty(&self) -> bool {
-        self.duration_seconds.is_none()
-            && self.canvas.is_none()
-            && self.resolution.is_none()
-            && self.generate_audio.is_none()
+        self.duration_seconds.is_none() && self.canvas.is_none() && self.generate_audio.is_none()
     }
 }
 
 /// Encoded video or remote location, usable as input or caller-owned output.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum VideoData {
+    /// Complete video encoding carried as bytes.
+    Bytes {
+        /// Parameter-free video MIME type.
+        mime_type: String,
+        /// Encoded file bytes.
+        data: Vec<u8>,
+    },
     /// HTTP(S) location; input media is not downloaded by ModelCogs.
     Url {
         /// Location of encoded video.
@@ -261,8 +257,22 @@ pub enum VideoData {
     },
 }
 
+impl VideoData {
+    /// Borrows bytes or decodes inline Base64. A URL requires an explicit download.
+    pub fn inline_bytes(&self) -> Result<(&str, std::borrow::Cow<'_, [u8]>), crate::ModelError> {
+        use crate::core::media;
+        match self {
+            Self::Bytes { mime_type, data } => {
+                media::inline_bytes(mime_type, std::borrow::Cow::Borrowed(data), "video/")
+            }
+            Self::Base64 { mime_type, data } => media::decode_inline(mime_type, data, "video/"),
+            Self::Url { .. } => Err(media::hosted_inline_error()),
+        }
+    }
+}
+
 /// Generated media; downloading and persistence belong to the caller.
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Clone, Serialize, Deserialize, Default)]
 #[non_exhaustive]
 pub struct VideoResponse {
     /// Nonempty media for a successful adapter result.
@@ -282,10 +292,10 @@ pub struct VideoResponse {
 }
 
 /// Remote state snapshot; the caller owns transitions and reconciliation.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 #[non_exhaustive]
-pub enum VideoJobStatus {
+pub enum VideoEventStatus {
     /// Accepted but not executing.
     Queued {
         /// Provider-reported position when available.
@@ -313,21 +323,36 @@ pub enum VideoJobStatus {
 }
 
 /// Authenticated notification; authorization and deduplication remain caller-owned.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct VideoEvent {
     /// Stable ID to match against the caller's provider/model/account record.
     pub job_id: String,
     /// Serializable provider callback payload.
-    pub status: VideoJobStatus,
+    pub status: VideoEventStatus,
 }
 
 impl VideoRequest {
+    /// Requests the clip duration in seconds.
+    pub fn with_duration_seconds(mut self, seconds: u32) -> Self {
+        self.settings = self.settings.with_duration_seconds(seconds);
+        self
+    }
+    /// Requests output geometry.
+    pub fn with_canvas(mut self, canvas: Canvas) -> Self {
+        self.settings = self.settings.with_canvas(canvas);
+        self
+    }
+    /// Selects whether to generate an audio track.
+    pub fn with_generate_audio(mut self, enabled: bool) -> Self {
+        self.settings = self.settings.with_generate_audio(enabled);
+        self
+    }
+
     /// Checks common portable invariants before calling a backend.
     pub(crate) fn validate_settings(&self) -> Result<(), crate::ModelError> {
         use crate::{ErrorKind::Validation, ModelError};
-        if matches!(&self.input, VideoInput::ReferenceToVideo{references} if references.is_empty())
-        {
+        if matches!(&self.input, VideoInput::ReferenceToVideo) && self.references.is_empty() {
             return Err(ModelError::new(
                 Validation,
                 "reference-to-video requires at least one reference",
@@ -339,12 +364,7 @@ impl VideoRequest {
                 "dialogue requires at least two driving tracks",
             ));
         }
-        if !self.references.is_empty()
-            && matches!(
-                self.input,
-                VideoInput::ReferenceToVideo { .. } | VideoInput::Native { .. }
-            )
-        {
+        if !self.references.is_empty() && matches!(self.input, VideoInput::Native { .. }) {
             return Err(ModelError::new(
                 Validation,
                 "request references conflict with a native payload or an existing reference list",
@@ -356,19 +376,14 @@ impl VideoRequest {
                 "video duration must be positive",
             ));
         }
-        if matches!(
-            self.settings.canvas(),
-            Some(
-                Canvas::Exact { width: 0, .. }
-                    | Canvas::Exact { height: 0, .. }
-                    | Canvas::AspectRatio { width: 0, .. }
-                    | Canvas::AspectRatio { height: 0, .. }
-            )
-        ) {
-            return Err(ModelError::new(
-                Validation,
-                "video canvas dimensions must be positive",
-            ));
+        if let Some(canvas) = self.settings.canvas() {
+            canvas.validate()?;
+            if matches!(canvas, Canvas::NativeSize { .. }) {
+                return Err(ModelError::new(
+                    Validation,
+                    "video requires a portable canvas",
+                ));
+            }
         }
         if matches!(self.input, VideoInput::Native { .. }) && !self.settings.is_empty() {
             return Err(ModelError::new(
@@ -376,18 +391,19 @@ impl VideoRequest {
                 "use native controls with a Native video input",
             ));
         }
-        if let Some(resolution) = self.settings.resolution() {
-            resolution.validate_canvas(self.settings.canvas())?;
-        }
         Ok(())
     }
 
     /// Constructs required values; optional controls start unset.
-    pub fn new(prompt: String, input: VideoInput) -> Self {
+    pub fn new(prompt: impl Into<String>, input: VideoInput) -> Self {
         Self {
-            prompt,
+            prompt: prompt.into(),
             input,
-            ..Self::default()
+            references: Vec::new(),
+            reference_order: ReferenceOrder::default(),
+            webhook_url: None,
+            provider_config: None,
+            settings: VideoSettings::default(),
         }
     }
     /// Borrows the prompt.
@@ -400,10 +416,7 @@ impl VideoRequest {
     }
     /// Appends one guidance asset in prompt order. Unsupported combinations fail before dispatch.
     pub fn with_reference(mut self, reference: VideoReference) -> Self {
-        match &mut self.input {
-            VideoInput::ReferenceToVideo { references } => references.push(reference),
-            _ => self.references.push(reference),
-        }
+        self.references.push(reference);
         self
     }
 
@@ -418,12 +431,15 @@ impl VideoRequest {
         self.reference_order
     }
 
-    /// Borrows all guidance in caller order, including the original reference-only input form.
+    /// Replaces the ordered reference list.
+    pub fn with_references(mut self, references: impl IntoIterator<Item = VideoReference>) -> Self {
+        self.references = references.into_iter().collect();
+        self
+    }
+
+    /// Borrows all guidance in caller order.
     pub fn references(&self) -> &[VideoReference] {
-        match &self.input {
-            VideoInput::ReferenceToVideo { references } => references,
-            _ => &self.references,
-        }
+        &self.references
     }
 
     /// Existing provider contracts allow guidance only on a prompt without a primary media input.
@@ -431,7 +447,7 @@ impl VideoRequest {
         if !self.references().is_empty()
             && !matches!(
                 self.input,
-                VideoInput::TextToVideo | VideoInput::ReferenceToVideo { .. }
+                VideoInput::TextToVideo | VideoInput::ReferenceToVideo
             )
         {
             return Err(crate::ModelError::new(
@@ -460,8 +476,8 @@ impl VideoRequest {
         &self.settings
     }
     /// Requests a completion callback. Submission validates the URL and backend support.
-    pub fn with_webhook_url(mut self, value: String) -> Self {
-        self.webhook_url = Some(value);
+    pub fn with_webhook_url(mut self, value: impl Into<String>) -> Self {
+        self.webhook_url = Some(value.into());
         self
     }
     /// Sets `provider_config` for this value.
@@ -472,6 +488,40 @@ impl VideoRequest {
 }
 
 impl VideoResponse {
+    pub(crate) fn checked(self) -> Result<Self, crate::ModelError> {
+        use crate::{ErrorKind, ModelError, core::media};
+        let result = if self.videos.is_empty() {
+            Err(ModelError::new(
+                ErrorKind::InvalidResponse,
+                "video result is empty",
+            ))
+        } else {
+            self.videos
+                .iter()
+                .try_for_each(|video| media::video(video, true).map(drop))
+        };
+        result.map_err(|error| {
+            media::output_error(error, &self, self.raw_metadata.as_ref(), "video generation")
+        })?;
+        Ok(self)
+    }
+
+    /// Borrows all results in provider order.
+    pub fn videos(&self) -> &[VideoData] {
+        &self.videos
+    }
+
+    /// Borrows the sole result and reports any unexpected output count.
+    pub fn single_video(&self) -> Result<&VideoData, crate::ModelError> {
+        match self.videos.as_slice() {
+            [value] => Ok(value),
+            _ => Err(crate::ModelError::new(
+                crate::ErrorKind::InvalidResponse,
+                "expected exactly one video result",
+            )),
+        }
+    }
+
     /// Constructs required values; optional controls start unset.
     pub fn new(videos: Vec<VideoData>) -> Self {
         Self {
@@ -493,7 +543,16 @@ impl VideoResponse {
 
 impl VideoEvent {
     /// Constructs required values; optional controls start unset.
-    pub fn new(job_id: String, status: VideoJobStatus) -> Self {
+    pub fn new(job_id: String, status: VideoEventStatus) -> Self {
         Self { job_id, status }
     }
 }
+
+crate::core::debug::private_debug!(
+    VideoData,
+    VideoInput,
+    VideoRequest,
+    VideoResponse,
+    VideoEvent,
+    VideoEventStatus
+);

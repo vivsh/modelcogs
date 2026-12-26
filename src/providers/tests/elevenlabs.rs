@@ -16,7 +16,7 @@ fn request() -> VoiceCloneRequest {
             data: b"reference-audio".to_vec(),
         },
     )])
-    .with_name("Nadia".into())
+    .with_name("Nadia")
     .with_provider_config(json!({"remove_background_noise":false}))
 }
 
@@ -49,16 +49,16 @@ async fn synthesize_id(voice: Voice) {
     let (base, wires) =
         crate::providers::tests::http::serve_content(200, "audio/mpeg", "speech".into());
     let client =
-        crate::providers::create_tts_client(&url(base, "eleven_v3"), TtsOptions::default())
+        crate::providers::create_tts_client(&url(base, "eleven_v3"), SpeechOptions::default())
             .unwrap();
     let audio = client
-        .finish_speech(&TtsRequest {
+        .finish_speech(&SpeechRequest {
             input: "Hello".into(),
             voice: Some(voice),
             provider_config: Some(
                 json!({"text":"ignored", "model_id":"ignored", "voice_settings":{"stability":0.5}}),
             ),
-            ..Default::default()
+            ..SpeechRequest::new("")
         })
         .await
         .unwrap();
@@ -104,7 +104,7 @@ async fn designs_then_explicitly_registers() {
         .finish_design(&VoiceDesignRequest {
             description: "A warm and softly spoken adult voice".into(),
             text: text.clone(),
-            ..Default::default()
+            ..VoiceDesignRequest::new("", "")
         })
         .await
         .unwrap();
@@ -147,16 +147,16 @@ async fn designs_then_explicitly_registers() {
 #[tokio::test]
 async fn rejects_incompatible_inputs_without_network() {
     let configured = url("http://127.0.0.1:1".into(), "eleven_v3");
-    let tts = new_tts(&configured, TtsOptions::default()).unwrap();
+    let tts = new_tts(&configured, SpeechOptions::default()).unwrap();
     for voice in [
         Voice::id("fal/elevenlabs", "voice123"),
         Voice::id("elevenlabs", "../bad"),
     ] {
         let error = tts
-            .finish_speech(&TtsRequest {
+            .finish_speech(&SpeechRequest {
                 input: "Hello".into(),
                 voice: Some(voice),
-                ..Default::default()
+                ..SpeechRequest::new("")
             })
             .await
             .unwrap_err();
@@ -189,7 +189,7 @@ async fn malformed_preview_preserves_diagnostics() {
         .finish_design(&VoiceDesignRequest {
             description: "A warm and softly spoken adult voice".into(),
             text: "Hello. ".repeat(20),
-            ..Default::default()
+            ..VoiceDesignRequest::new("", "")
         })
         .await
         .unwrap_err();
@@ -221,15 +221,15 @@ async fn clone_http_error_is_sanitized_and_not_retried() {
 async fn controls_and_preview_registration_are_validated() {
     let tts = new_tts(
         &url("http://127.0.0.1:1".into(), "eleven_v3"),
-        TtsOptions::default(),
+        SpeechOptions::default(),
     )
     .unwrap();
     let error = tts
-        .finish_speech(&TtsRequest {
+        .finish_speech(&SpeechRequest {
             input: "Hello".into(),
             voice: Some(Voice::id("elevenlabs", "voice123")),
             instructions: Some("whisper".into()),
-            ..Default::default()
+            ..SpeechRequest::new("")
         })
         .await
         .unwrap_err();
@@ -269,10 +269,10 @@ async fn converts_speech_with_native_elevenlabs() {
         crate::providers::tests::http::serve_content(200, "audio/mpeg", "converted".into());
     let client = crate::providers::create_tts_client(
         &url(base, "eleven_multilingual_sts_v2"),
-        TtsOptions::default(),
+        SpeechOptions::default(),
     )
     .unwrap();
-    let request = TtsRequest::new(SpeechInput::SpeechToSpeech {
+    let request = SpeechRequest::new(SpeechInput::SpeechToSpeech {
         audio: AudioData::Base64 {
             mime_type: "audio/wav".into(),
             data: "YWJj".into(),

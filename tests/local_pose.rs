@@ -285,11 +285,11 @@ async fn shared_pose_factory_preserves_borrowed_requests() {
         .with_body_pose_factory(provider.clone(), factory)
         .unwrap();
     let head = registry
-        .head_pose("fixture:///studio/head", Default::default())
+        .head_pose_with("fixture:///studio/head", Default::default())
         .await
         .unwrap();
     let body = registry
-        .body_pose(
+        .body_pose_with(
             "fixture:///studio/body",
             BodyPoseOptions::default().with_model_file("body-file"),
         )
@@ -344,16 +344,16 @@ async fn pose_validation_precedes_loading() {
 #[ignore = "requires separately downloaded pose model and fixture files"]
 async fn real_pose_registry_preserves_file_and_buffer_inputs() {
     let dir = fixtures();
-    let registry = modelcogs::registry::ProviderRegistry::with_builtins();
+    let registry = modelcogs::registry::ProviderRegistry::with_builtin_transports();
     let head = registry
-        .head_pose(
+        .head_pose_with(
             modelcogs::local_models::SIXDREPNET,
             HeadPoseOptions::default().with_model_file(dir.join("sixdrepnet.onnx")),
         )
         .await
         .unwrap();
     let body = registry
-        .body_pose(
+        .body_pose_with(
             modelcogs::local_models::YOLOX_POSE,
             BodyPoseOptions::default().with_model_file(dir.join("yolox-pose.onnx")),
         )

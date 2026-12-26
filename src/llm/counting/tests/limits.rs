@@ -49,6 +49,7 @@ fn usage_alone_never_implies_truncation() {
         Provider::OpenAi,
         Provider::Anthropic,
         Provider::OpenRouter,
+        Provider::WaveSpeed,
         Provider::Ollama,
     ] {
         assert!(

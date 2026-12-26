@@ -19,8 +19,10 @@ use crate::llm::{
 
 const DEFAULT_BASE_URL: &str = "https://openrouter.ai/api/v1";
 const DEFAULT_API_KEY_ENV: &str = "OPENROUTER_API_KEY";
+const WAVESPEED_LLM_BASE_URL: &str = "https://llm.wavespeed.ai/v1";
+const WAVESPEED_API_KEY_ENV: &str = "WAVESPEED_API_KEY";
 
-struct OpenRouterClient {
+struct ChatCompletionsClient {
     http: HttpClient,
     api_key: String,
     base_url: String,
@@ -29,28 +31,36 @@ struct OpenRouterClient {
     url: ModelUrl,
 }
 
-/// Creates an LLM client after validating output caps and resolving credentials.
-pub fn new_client(url: &ModelUrl, options: LlmOptions) -> Result<LlmClient, ModelError> {
-    crate::llm::counting::validate_options(Provider::OpenRouter, &options)?;
-    let api_key = required_api_key(url, DEFAULT_API_KEY_ENV)?;
-    Ok(LlmClient::from_backend(OpenRouterClient {
+/// Creates an OpenRouter or WaveSpeed chat client with the selected service's credentials and host.
+pub(super) fn new_client(url: &ModelUrl, options: LlmOptions) -> Result<LlmClient, ModelError> {
+    let (base_url, key_env) = match url.provider() {
+        Provider::OpenRouter => (DEFAULT_BASE_URL, DEFAULT_API_KEY_ENV),
+        Provider::WaveSpeed => (WAVESPEED_LLM_BASE_URL, WAVESPEED_API_KEY_ENV),
+        provider => {
+            return Err(ModelError::unsupported(
+                provider.clone(),
+                "chat completions",
+            ));
+        }
+    };
+    crate::llm::counting::validate_options(url.provider().clone(), &options)?;
+    let api_key = required_api_key(url, key_env)?;
+    Ok(LlmClient::from_backend(ChatCompletionsClient {
         http: HttpClient::new(),
         api_key,
-        base_url: configured_base_url(url, DEFAULT_BASE_URL),
+        base_url: configured_base_url(url, base_url),
         model: url.model.clone(),
         options,
         url: url.clone(),
     }))
 }
 
-impl LlmBackend for OpenRouterClient {
-    async fn execute_stream<'a>(
-        &'a self,
-        messages: &[Message],
-    ) -> Result<crate::llm::LlmStream<'a>, ModelError> {
-        LlmBackend::execute_stream_with_headers(self, messages, &::http::HeaderMap::new()).await
+impl LlmBackend for ChatCompletionsClient {
+    fn supports_stream_headers(&self) -> bool {
+        true
     }
-    async fn execute_stream_with_headers<'a>(
+
+    async fn stream<'a>(
         &'a self,
         messages: &[Message],
         headers: &::http::HeaderMap,
@@ -59,7 +69,7 @@ impl LlmBackend for OpenRouterClient {
             .await
             .map_err(|error| {
                 error
-                    .with_context(Provider::OpenRouter, "streaming generation")
+                    .with_context(self.url.provider().clone(), "streaming generation")
                     .sanitized(&[&self.api_key])
             })
     }
@@ -75,7 +85,7 @@ impl LlmBackend for OpenRouterClient {
         self.estimate_request(&self.options, messages)
             .map_err(|error| {
                 error
-                    .with_context(Provider::OpenRouter, "token estimation")
+                    .with_context(self.url.provider().clone(), "token estimation")
                     .sanitized(&[&self.api_key])
             })
     }
@@ -84,66 +94,114 @@ impl LlmBackend for OpenRouterClient {
         self.estimate_request(&LlmOptions::default(), &[Message::user(content)])
             .map_err(|error| {
                 error
-                    .with_context(Provider::OpenRouter, "token estimation")
+                    .with_context(self.url.provider().clone(), "token estimation")
                     .sanitized(&[&self.api_key])
             })
     }
 
-    /// Dispatches a validated request and rejects token-limited output before interpreting it.
-    async fn execute(&self, messages: &[Message]) -> Result<LlmResponse, ModelError> {
-        LlmBackend::execute_with_headers(self, messages, &::http::HeaderMap::new()).await
+    fn supports_execute_headers(&self) -> bool {
+        true
     }
-    async fn execute_with_headers(
+
+    async fn execute(
         &self,
         messages: &[Message],
         headers: &::http::HeaderMap,
     ) -> Result<LlmResponse, ModelError> {
-        crate::llm::counting::validate_options(Provider::OpenRouter, &self.options).map_err(
-            |error| {
-                error
-                    .with_context(Provider::OpenRouter, "generation")
-                    .sanitized(&[&self.api_key])
-            },
-        )?;
-        validate_history(messages).map_err(|error| {
+        let provider = self.url.provider();
+        let payload = self.generation_payload(messages).map_err(|error| {
             error
-                .with_context(Provider::OpenRouter, "generation")
+                .with_context(provider.clone(), "generation")
                 .sanitized(&[&self.api_key])
         })?;
-        validate_tools(Provider::OpenRouter, &self.options.tools).map_err(|error| {
-            error
-                .with_context(Provider::OpenRouter, "generation")
-                .sanitized(&[&self.api_key])
-        })?;
-
-        let tools_enabled =
-            !self.options.tools.is_empty() && self.options.tool_choice != ToolChoice::Disabled;
         let wants_json_output = self.options.wants_json_output();
-        let payload = build_payload(&self.model, &self.options, messages, tools_enabled);
 
-        http::mapped_generation_raw(
-            crate::provider_call::without_redirects(
-                self.http
-                    .post(chat_completions_endpoint(&self.base_url))
-                    .bearer_auth(&self.api_key)
-                    .json(&payload),
-                headers,
-            )?,
-            Provider::OpenRouter,
+        let mut response = http::mapped_generation_raw(
+            self.request(&payload, headers)?,
+            provider.clone(),
             "generation",
             &[&self.api_key],
             |response, wire| {
-                let mut result = map_response(response, wants_json_output)?;
-                result.provider_cost = usage::cost(wire)?;
+                let mut result = map_response(provider, response, wants_json_output)?;
+                if *provider == Provider::OpenRouter {
+                    result.provider_cost = usage::cost(wire)?;
+                }
                 Ok(result)
             },
         )
-        .await
+        .await?;
+        if *provider == Provider::WaveSpeed {
+            preserve_wavespeed_correlation(&mut response);
+        }
+        Ok(response)
     }
+}
+
+impl ChatCompletionsClient {
+    fn generation_payload(&self, messages: &[Message]) -> Result<Value, ModelError> {
+        let provider = self.url.provider();
+        crate::llm::counting::validate_options(provider.clone(), &self.options)?;
+        validate_history(messages)?;
+        validate_tools(provider.clone(), &self.options.tools)?;
+        if *provider == Provider::WaveSpeed {
+            validate_wavespeed_attachments(messages)?;
+        }
+        let enabled =
+            !self.options.tools.is_empty() && self.options.tool_choice != ToolChoice::Disabled;
+        Ok(build_payload(
+            provider,
+            &self.model,
+            &self.options,
+            messages,
+            enabled,
+        ))
+    }
+
+    fn request(
+        &self,
+        payload: &Value,
+        headers: &::http::HeaderMap,
+    ) -> Result<reqwest::RequestBuilder, ModelError> {
+        crate::provider_call::without_redirects(
+            self.http
+                .post(chat_completions_endpoint(&self.base_url))
+                .bearer_auth(&self.api_key)
+                .json(payload),
+            headers,
+        )
+    }
+}
+
+/// Prevents unsupported WaveSpeed attachments from being dropped by the shared serializer.
+fn validate_wavespeed_attachments(messages: &[Message]) -> Result<(), ModelError> {
+    for message in messages {
+        for attachment in &message.attachments {
+            let supported_role = matches!(message.role, Role::User | Role::Tool { .. });
+            let supported_image = matches!(
+                attachment,
+                Attachment::Inline { mime_type, .. } | Attachment::Url { mime_type, .. }
+                    if mime_type.starts_with("image/")
+            );
+            if !(supported_role && supported_image) {
+                return Err(ModelError::unsupported(
+                    Provider::WaveSpeed,
+                    "this attachment; chat accepts inline or hosted images on user and tool messages",
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn chat_completions_endpoint(base_url: &str) -> String {
     format!("{}/chat/completions", base_url.trim_end_matches('/'))
+}
+
+/// A WaveSpeed chat correlation ID cannot be used to look up a media prediction charge.
+pub(super) fn preserve_wavespeed_correlation(response: &mut LlmResponse) {
+    if let Some(id) = response.provider_request_id.take() {
+        response.raw_metadata.get_or_insert_with(|| json!({}))["request_id"] = Value::String(id);
+    }
 }
 
 /// Rejects empty history and a final assistant tool call without subsequent results.
@@ -168,6 +226,7 @@ fn validate_history(messages: &[Message]) -> Result<(), ModelError> {
 
 /// Constructs provider wire input, including enabled tools, schemas and generation settings.
 fn build_payload(
+    provider: &Provider,
     model: &str,
     options: &LlmOptions,
     messages: &[Message],
@@ -187,7 +246,12 @@ fn build_payload(
         payload["temperature"] = json!(t);
     }
     if let Some(level) = &options.thinking {
-        payload["reasoning"] = json!({ "effort": reasoning_effort(level) });
+        let effort = reasoning_effort(level);
+        if *provider == Provider::WaveSpeed {
+            payload["reasoning_effort"] = json!(effort);
+        } else {
+            payload["reasoning"] = json!({ "effort": effort });
+        }
     }
 
     if tools_enabled {
@@ -216,7 +280,7 @@ fn build_payload(
     payload
 }
 
-/// Maps explicit levels to OpenRouter's unified reasoning control; omission remains provider default.
+/// Maps the explicit levels to the service's effort values.
 fn reasoning_effort(level: &ThinkingLevel) -> &'static str {
     match level {
         ThinkingLevel::Off => "none",
@@ -281,7 +345,7 @@ fn build_user_message(message: &Message) -> Value {
     let mut parts = Vec::with_capacity(
         message.attachments.len() + if message.content.is_empty() { 0 } else { 1 },
     );
-    parts.extend(message.attachments.iter().filter_map(openrouter_image_part));
+    parts.extend(message.attachments.iter().filter_map(image_part));
     if !message.content.is_empty() {
         parts.push(json!({ "type": "text", "text": message.content }));
     }
@@ -289,7 +353,7 @@ fn build_user_message(message: &Message) -> Value {
 }
 
 fn push_tool_attachment_messages(out: &mut Vec<Value>, attachments: &[Attachment]) {
-    for part in attachments.iter().filter_map(openrouter_image_part) {
+    for part in attachments.iter().filter_map(image_part) {
         out.push(json!({
             "role": "user",
             "content": [part]
@@ -298,18 +362,18 @@ fn push_tool_attachment_messages(out: &mut Vec<Value>, attachments: &[Attachment
 }
 
 /// Serializes supported image attachments and omits unsupported attachment forms.
-fn openrouter_image_part(att: &Attachment) -> Option<Value> {
+fn image_part(att: &Attachment) -> Option<Value> {
     let url = match att {
         Attachment::Inline { mime_type, data } if mime_type.starts_with("image/") => {
             Some(format!("data:{mime_type};base64,{data}"))
         }
         Attachment::Url { mime_type, url } if mime_type.starts_with("image/") => Some(url.clone()),
         Attachment::Inline { mime_type, .. } | Attachment::Url { mime_type, .. } => {
-            tracing::warn!(mime_type = %mime_type, "OpenRouter attachment support is image-only for this path; dropping attachment");
+            tracing::warn!(mime_type = %mime_type, "Chat Completions attachment support is image-only; dropping attachment");
             None
         }
         Attachment::File { path, .. } => {
-            tracing::warn!(path = %path, "file attachment was not materialized before OpenRouter serialization; dropping");
+            tracing::warn!(path = %path, "file attachment was not materialized before Chat Completions serialization; dropping");
             None
         }
     }?;
@@ -339,9 +403,13 @@ fn build_tools(tools: &[ToolDefinition]) -> Vec<Value> {
 }
 
 /// Rejects token-limited output before normalizing content, calls and usage.
-fn map_response(response: Value, wants_json_output: bool) -> Result<LlmResponse, ModelError> {
-    crate::llm::counting::check_output_limit(Provider::OpenRouter, &response)?;
-    check_response_failure(&response, "generation")?;
+fn map_response(
+    provider: &Provider,
+    response: Value,
+    wants_json_output: bool,
+) -> Result<LlmResponse, ModelError> {
+    crate::llm::counting::check_output_limit(provider.clone(), &response)?;
+    check_response_failure(provider, &response, "generation")?;
     let usage = reported_tokens(&response)?;
     let provider_model = response
         .get("model")
@@ -366,7 +434,7 @@ fn map_response(response: Value, wants_json_output: bool) -> Result<LlmResponse,
                     "missing choices[0].message.content or tool_calls",
                 )
             })?;
-        LlmOutput::Output(decode_response_text(text, wants_json_output)?)
+        decode_response_text(text, wants_json_output)?
     } else {
         LlmOutput::ToolCalls {
             text: message
@@ -376,18 +444,18 @@ fn map_response(response: Value, wants_json_output: bool) -> Result<LlmResponse,
             calls,
         }
     };
-    Ok(LlmResponse::new(Provider::OpenRouter, output)
+    Ok(LlmResponse::new(provider.clone(), output)
         .with_usage(usage)
         .with_provider_model(provider_model)
         .with_raw_metadata(metadata))
 }
 
 /// Distinguishes generated JSON decoding failures from malformed HTTP/SSE envelopes.
-fn decode_response_text(text: &str, wants_json_output: bool) -> Result<Value, ModelError> {
+fn decode_response_text(text: &str, wants_json_output: bool) -> Result<LlmOutput, ModelError> {
     decode_output_text(text, wants_json_output).map_err(|cause| {
         ModelError::new(
             crate::ErrorKind::Deserialize,
-            "OpenRouter returned invalid JSON output",
+            "Chat Completions returned invalid JSON output",
         )
         .with_source(cause)
     })
@@ -395,6 +463,7 @@ fn decode_response_text(text: &str, wants_json_output: bool) -> Result<Value, Mo
 
 /// Preserves choice-level failures and refusals before interpreting any generated output.
 pub(super) fn check_response_failure(
+    provider: &Provider,
     response: &Value,
     operation: &'static str,
 ) -> Result<(), ModelError> {
@@ -403,7 +472,7 @@ pub(super) fn check_response_failure(
     };
     if let Some(error) = choice.get("error").filter(|error| !error.is_null()) {
         return Err(crate::core::error::provider_failure(
-            Provider::OpenRouter,
+            provider.clone(),
             operation,
             error,
             &[],
@@ -416,13 +485,13 @@ pub(super) fn check_response_failure(
         .and_then(|message| message.get("refusal"))
         .is_some_and(|refusal| !refusal.is_null() && refusal != "");
     let message = match reason {
-        Some("error") => "OpenRouter generation failed",
-        Some("content_filter") => "OpenRouter generation was blocked by a content filter",
-        _ if refused => "OpenRouter refused to generate an answer",
+        Some("error") => "generation failed",
+        Some("content_filter") => "generation was blocked by a content filter",
+        _ if refused => "provider refused to generate an answer",
         _ => return Ok(()),
     };
     Err(crate::core::error::provider_failure_message(
-        Provider::OpenRouter,
+        provider.clone(),
         operation,
         response,
         &[],
@@ -436,9 +505,9 @@ fn collect_tool_calls(message: &Value) -> Result<Vec<ToolCall>, ModelError> {
     let Some(native_calls) = message.get("tool_calls").filter(|calls| !calls.is_null()) else {
         return Ok(calls);
     };
-    let native_calls = native_calls.as_array().ok_or_else(|| {
-        ModelError::invalid("OpenRouter message.tool_calls must be an array", message)
-    })?;
+    let native_calls = native_calls
+        .as_array()
+        .ok_or_else(|| ModelError::invalid("message.tool_calls must be an array", message))?;
     for call in native_calls {
         calls.push(parse_tool_call(call)?);
     }
@@ -450,13 +519,13 @@ fn parse_tool_call(call: &Value) -> Result<ToolCall, ModelError> {
     let id = call.get("id").and_then(Value::as_str).ok_or_else(|| {
         ModelError::new(
             crate::core::ErrorKind::InvalidResponse,
-            "OpenRouter tool call missing id",
+            "tool call missing id",
         )
     })?;
     let function = call.get("function").ok_or_else(|| {
         ModelError::new(
             crate::core::ErrorKind::InvalidResponse,
-            "OpenRouter tool call missing function",
+            "tool call missing function",
         )
     })?;
     let name = function
@@ -465,7 +534,7 @@ fn parse_tool_call(call: &Value) -> Result<ToolCall, ModelError> {
         .ok_or_else(|| {
             ModelError::new(
                 crate::core::ErrorKind::InvalidResponse,
-                "OpenRouter tool call missing function name",
+                "tool call missing function name",
             )
         })?;
     let raw_args = function
@@ -480,7 +549,7 @@ fn parse_tool_call(call: &Value) -> Result<ToolCall, ModelError> {
     let args = serde_json::from_str(raw_args).map_err(|e| {
         ModelError::new(
             crate::ErrorKind::Deserialize,
-            "OpenRouter returned invalid JSON tool arguments",
+            "Chat Completions returned invalid JSON tool arguments",
         )
         .with_source(ModelError::deserialize(&e, raw_args))
     })?;
@@ -498,7 +567,7 @@ fn reported_tokens(raw: &Value) -> Result<Option<TokenUsage>, ModelError> {
         return Ok(None);
     };
     if !usage.is_object() {
-        return Err(ModelError::invalid("invalid OpenRouter usage object", raw));
+        return Err(ModelError::invalid("invalid usage object", raw));
     }
     let count = |key: &str| {
         usage
@@ -507,9 +576,7 @@ fn reported_tokens(raw: &Value) -> Result<Option<TokenUsage>, ModelError> {
             .map(|v| {
                 v.as_u64()
                     .and_then(|n| u32::try_from(n).ok())
-                    .ok_or_else(|| {
-                        ModelError::invalid(format!("invalid OpenRouter usage.{key}"), raw)
-                    })
+                    .ok_or_else(|| ModelError::invalid(format!("invalid usage.{key}"), raw))
             })
             .transpose()
     };

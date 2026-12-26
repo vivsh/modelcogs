@@ -14,12 +14,12 @@ use crate::{
         music::{MusicOptions, MusicRequest},
         sound::{SoundOptions, SoundRequest},
         speech::{SpeechOptions, SpeechRequest, SpeechResponse},
-        stt::{SttOptions, SttRequest, SttResponse},
+        transcription::{TranscriptionOptions, TranscriptionRequest, TranscriptionResponse},
         voice::Voice,
         voice_clone::{VoiceCloneOptions, VoiceCloneRequest},
         voice_design::{VoiceDesignOptions, VoiceDesignRequest, VoiceDesignResponse, VoicePreview},
     },
-    embeddings::{EmbedRequest, EmbedResponse, EmbeddingOptions},
+    embeddings::{EmbeddingOptions, EmbeddingRequest, EmbeddingResponse},
     images::{ImageOptions, ImagePlan, ImageRequest, ImageResponse},
     llm::{LlmOptions, LlmResponse, Message, TokenCount},
     video::{VideoEvent, VideoOptions, VideoRequest, VideoResponse},
@@ -93,12 +93,12 @@ pub(super) enum Input<'a> {
     Open(&'a (dyn Any + Sync)),
     Llm(&'a [Message]),
     Content(&'a str),
-    Embed(&'a EmbedRequest),
+    Embed(&'a EmbeddingRequest),
     Image(&'a ImageRequest),
     ImagePlan(ImagePlan<'a>),
     Video(&'a VideoRequest),
     Speech(&'a SpeechRequest),
-    Stt(&'a SttRequest),
+    Stt(&'a TranscriptionRequest),
     Sound(&'a SoundRequest),
     Music(&'a MusicRequest),
     VoiceDesign(&'a VoiceDesignRequest),
@@ -363,13 +363,7 @@ macro_rules! expectation {
 model_script!(llm, LlmScript, LlmOptions, LlmOpen);
 impl LlmScript {
     expectation!(execute, Operation::LlmExecute, Llm, [Message], LlmResponse);
-    expectation!(
-        execute_stream,
-        Operation::LlmStream,
-        Llm,
-        [Message],
-        ScriptedStream
-    );
+    expectation!(stream, Operation::LlmStream, Llm, [Message], ScriptedStream);
     expectation!(
         estimate_tokens,
         Operation::LlmEstimateTokens,
@@ -410,8 +404,8 @@ impl EmbeddingScript {
         embed,
         Operation::EmbeddingsEmbed,
         Embed,
-        EmbedRequest,
-        EmbedResponse
+        EmbeddingRequest,
+        EmbeddingResponse
     );
 }
 
@@ -554,7 +548,7 @@ queued_script!(
 );
 impl ImageScript {
     expectation!(
-        generate_image,
+        generate_and_wait,
         Operation::ImageGenerate,
         Image,
         ImageRequest,
@@ -597,13 +591,13 @@ queued_script!(
     SpeechPoll
 );
 queued_script!(
-    stt,
+    transcription,
     SttScript,
     Stt,
-    SttRequest,
-    SttResponse,
+    TranscriptionRequest,
+    TranscriptionResponse,
     JobOperation::Transcription,
-    SttOptions,
+    TranscriptionOptions,
     SttOpen,
     SttValidate,
     SttSubmit,

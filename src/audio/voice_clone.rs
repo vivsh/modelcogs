@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Immutable native defaults for a cloning client.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 #[non_exhaustive]
 pub struct VoiceCloneOptions {
     /// Provider settings; typed input takes precedence.
@@ -16,7 +16,7 @@ impl VoiceCloneOptions {
     /// Constructs an adapter or reports an unsupported cloning capability.
     pub async fn create(self, model_url: &str) -> Result<VoiceCloneClient, ModelError> {
         crate::registry::ProviderRegistry::standalone_for(model_url)?
-            .voice_clone(model_url, self)
+            .voice_clone_with(model_url, self)
             .await
     }
 }
@@ -46,7 +46,7 @@ impl VoiceCloneSettings {
 }
 
 /// Caller-owned reference recordings used to create a voice.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct VoiceCloneRequest {
     /// Per-request HTTPS completion callback for supported queued providers.
@@ -86,6 +86,12 @@ impl VoiceCloneRequest {
             settings: VoiceCloneSettings::default(),
         }
     }
+    /// Requests provider noise reduction when the selected route supports it.
+    pub fn with_noise_reduction(mut self, enabled: bool) -> Self {
+        self.settings = self.settings.with_noise_reduction(enabled);
+        self
+    }
+
     /// Replaces the portable processing settings on this request.
     pub fn with_settings(mut self, settings: VoiceCloneSettings) -> Self {
         self.settings = settings;
@@ -117,8 +123,8 @@ impl VoiceCloneRequest {
     }
 
     /// Sets `name` for this value.
-    pub fn with_name(mut self, value: String) -> Self {
-        self.name = Some(value);
+    pub fn with_name(mut self, value: impl Into<String>) -> Self {
+        self.name = Some(value.into());
         self
     }
     /// Sets `provider_config` for this value.
@@ -127,8 +133,10 @@ impl VoiceCloneRequest {
         self
     }
     /// Requests a completion callback. Submission validates the URL and backend support.
-    pub fn with_webhook_url(mut self, value: String) -> Self {
-        self.webhook_url = Some(value);
+    pub fn with_webhook_url(mut self, value: impl Into<String>) -> Self {
+        self.webhook_url = Some(value.into());
         self
     }
 }
+
+crate::core::debug::private_debug!(VoiceCloneOptions, VoiceCloneRequest);

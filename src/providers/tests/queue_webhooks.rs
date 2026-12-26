@@ -4,8 +4,8 @@ use crate::audio::{
     generation::AudioData,
     music::MusicRequest,
     sound::SoundRequest,
-    stt::SttRequest,
-    tts::TtsRequest,
+    speech::SpeechRequest,
+    transcription::TranscriptionRequest,
     voice::{Voice, VoiceSample},
     voice_clone::VoiceCloneRequest,
     voice_design::VoiceDesignRequest,
@@ -60,15 +60,15 @@ async fn eleven_music_v2_callback_and_resume() {
         value!({"seed": 42}),
     ] {
         let error = client
-            .submit(&MusicRequest::new("jazz trio".into()).with_provider_config(config))
+            .submit(&MusicRequest::new("jazz trio").with_provider_config(config))
             .await
             .unwrap_err();
         assert_eq!(error.kind(), ErrorKind::Validation);
     }
-    let request = MusicRequest::new("jazz trio".into())
+    let request = MusicRequest::new("jazz trio")
         .with_duration_seconds(18.25)
         .with_instrumental(true)
-        .with_webhook_url(CALLBACK.into());
+        .with_webhook_url(CALLBACK);
     let crate::Submission::Queued(receipt) = client.submit(&request).await.unwrap() else {
         panic!("expected queued music")
     };
@@ -118,7 +118,7 @@ async fn minimax_speech_callback_and_resume() {
     let url = model_url("fal:///fal-ai/minimax/speech-2.8-hd", &base);
     let client = create_tts_client(&url, Default::default()).unwrap();
     let voice = Voice::id("fal/minimax/speech-2.8-hd", "Wise_Woman");
-    let request = TtsRequest::new("Hello <#0.5#> again".into());
+    let request = SpeechRequest::new("Hello <#0.5#> again");
     let wrong_scope = request
         .clone()
         .with_voice(Voice::id("fal/elevenlabs", "Wise_Woman"));
@@ -141,7 +141,7 @@ async fn minimax_speech_callback_and_resume() {
             "output_format": "hex", "voice_setting": {"voice_id": "Deep_Voice_Man", "speed": 1.15},
             "language_boost": "English"
         }))
-        .with_webhook_url(CALLBACK.into());
+        .with_webhook_url(CALLBACK);
     let Submission::Queued(receipt) = client.submit(&request).await.unwrap() else {
         panic!("expected queued speech");
     };
@@ -205,11 +205,11 @@ async fn fal_submits_and_omits_callback_for_each_queue() {
             let request = $request;
             let mut legacy = serde_json::to_value(&request).unwrap();
             legacy.as_object_mut().unwrap().remove("webhook_url");
-            client
-                .submit(&request.with_webhook_url(CALLBACK.into()))
+            let _ = client
+                .submit(&request.with_webhook_url(CALLBACK))
                 .await
                 .unwrap();
-            client
+            let _ = client
                 .submit(&serde_json::from_value(legacy).unwrap())
                 .await
                 .unwrap();
@@ -244,28 +244,28 @@ async fn fal_submits_and_omits_callback_for_each_queue() {
         create_sound_client,
         "fal-ai/elevenlabs/sound-effects/v2",
         "fal-ai/elevenlabs",
-        SoundRequest::new("rain".into())
+        SoundRequest::new("rain")
     );
     check!(
         create_tts_client,
         "fal-ai/kokoro/american-english",
         "fal-ai/kokoro",
-        TtsRequest::new("hello".into())
+        SpeechRequest::new("hello")
     );
     check!(
         create_stt_client,
         "fal-ai/wizper",
         "fal-ai/wizper",
-        SttRequest::new("audio/wav".into(), b"wave".to_vec())
+        TranscriptionRequest::new(crate::audio::generation::AudioData::Bytes {
+            mime_type: "audio/wav".into(),
+            data: b"wave".to_vec()
+        })
     );
     check!(
         create_voice_design_client,
         "fal-ai/qwen-3-tts/voice-design/1.7b",
         "fal-ai/qwen-3-tts",
-        VoiceDesignRequest::new(
-            "A warm and softly spoken adult voice".into(),
-            "Hello. ".repeat(20)
-        )
+        VoiceDesignRequest::new("A warm and softly spoken adult voice", "Hello. ".repeat(20))
     );
     check!(
         create_voice_clone_client,
@@ -277,7 +277,7 @@ async fn fal_submits_and_omits_callback_for_each_queue() {
         create_video_client.await,
         "fal-ai/wan/v2.2-a14b/text-to-video",
         "fal-ai/wan",
-        VideoRequest::new("hello".into(), VideoInput::TextToVideo)
+        VideoRequest::new("hello", VideoInput::TextToVideo)
     );
 }
 
@@ -288,7 +288,7 @@ async fn unsupported_backends_refuse_before_transport() {
     macro_rules! reject {
         ($factory:ident $(.$wait:ident)?, $model:expr, $request:expr) => {{
             let client = $factory(&model_url($model, &base), Default::default())$(.$wait)?.unwrap();
-            let request = $request.with_webhook_url(CALLBACK.into());
+            let request = $request.with_webhook_url(CALLBACK);
             let plain = client.submit(&request).await.unwrap_err();
             let annotated = client
                 .with_provider_header("X-Work", "one")
@@ -305,22 +305,22 @@ async fn unsupported_backends_refuse_before_transport() {
         "gemini:///gemini-3.8-flash-tts",
         "elevenlabs:///eleven_v3",
     ] {
-        reject!(create_tts_client, model, TtsRequest::new("hello".into()));
+        reject!(create_tts_client, model, SpeechRequest::new("hello"));
     }
     for model in ["openai:///whisper-1", "gemini:///gemini-3.8-flash"] {
         reject!(
             create_stt_client,
             model,
-            SttRequest::new("audio/wav".into(), b"wave".to_vec())
+            TranscriptionRequest::new(crate::audio::generation::AudioData::Bytes {
+                mime_type: "audio/wav".into(),
+                data: b"wave".to_vec()
+            })
         );
     }
     reject!(
         create_voice_design_client,
         "elevenlabs:///eleven_ttv_v3",
-        VoiceDesignRequest::new(
-            "A warm and softly spoken adult voice".into(),
-            "Hello. ".repeat(20)
-        )
+        VoiceDesignRequest::new("A warm and softly spoken adult voice", "Hello. ".repeat(20))
     );
     reject!(
         create_voice_clone_client,
@@ -330,7 +330,7 @@ async fn unsupported_backends_refuse_before_transport() {
     reject!(
         create_video_client.await,
         "gemini:///veo-3.1-fast-generate-preview",
-        VideoRequest::new("hello".into(), VideoInput::TextToVideo)
+        VideoRequest::new("hello", VideoInput::TextToVideo)
     );
     assert_eq!(calls.try_iter().count(), 0);
 }
@@ -350,14 +350,14 @@ async fn callback_url_is_validated_before_dispatch() {
         "https://hooks.example/#fragment",
         " https://hooks.example",
     ] {
-        let request = MusicRequest::new("rain".into()).with_webhook_url(invalid.into());
+        let request = MusicRequest::new("rain").with_webhook_url(invalid);
         let err = client.submit(&request).await.unwrap_err();
         assert_eq!(err.kind(), ErrorKind::Validation);
         assert!(!format!("{err:?}").contains("secret"));
     }
     assert_eq!(calls.try_iter().count(), 0);
-    client
-        .submit(&MusicRequest::new("rain".into()).with_webhook_url(CALLBACK.into()))
+    let _ = client
+        .submit(&MusicRequest::new("rain").with_webhook_url(CALLBACK))
         .await
         .unwrap();
     assert_eq!(calls.try_iter().count(), 1);

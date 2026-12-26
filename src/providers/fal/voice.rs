@@ -97,14 +97,11 @@ impl VoiceDesignBackend for FalClient<()> {
         true
     }
 
-    async fn submit(
-        &self,
-        request: &VoiceDesignRequest,
-    ) -> Result<Submission<VoiceDesignResponse>, ModelError> {
-        VoiceDesignBackend::submit_with_headers(self, request, &::http::HeaderMap::new()).await
+    fn supports_submit_headers(&self) -> bool {
+        true
     }
 
-    async fn submit_with_headers(
+    async fn submit(
         &self,
         request: &VoiceDesignRequest,
         headers: &::http::HeaderMap,
@@ -125,11 +122,11 @@ impl VoiceDesignBackend for FalClient<()> {
         .map(Submission::Queued)
     }
 
-    async fn poll(&self, job: &JobReceipt) -> Result<JobStatus<VoiceDesignResponse>, ModelError> {
-        VoiceDesignBackend::poll_with_headers(self, job, &::http::HeaderMap::new()).await
+    fn supports_poll_headers(&self) -> bool {
+        true
     }
 
-    async fn poll_with_headers(
+    async fn poll(
         &self,
         job: &JobReceipt,
         headers: &::http::HeaderMap,
@@ -207,11 +204,11 @@ impl VoiceCloneBackend for FalClient<()> {
         true
     }
 
-    async fn submit(&self, request: &VoiceCloneRequest) -> Result<Submission<Voice>, ModelError> {
-        VoiceCloneBackend::submit_with_headers(self, request, &::http::HeaderMap::new()).await
+    fn supports_submit_headers(&self) -> bool {
+        true
     }
 
-    async fn submit_with_headers(
+    async fn submit(
         &self,
         request: &VoiceCloneRequest,
         headers: &::http::HeaderMap,
@@ -246,11 +243,11 @@ impl VoiceCloneBackend for FalClient<()> {
         .map(Submission::Queued)
     }
 
-    async fn poll(&self, job: &JobReceipt) -> Result<JobStatus<Voice>, ModelError> {
-        VoiceCloneBackend::poll_with_headers(self, job, &::http::HeaderMap::new()).await
+    fn supports_poll_headers(&self) -> bool {
+        true
     }
 
-    async fn poll_with_headers(
+    async fn poll(
         &self,
         job: &JobReceipt,
         headers: &::http::HeaderMap,

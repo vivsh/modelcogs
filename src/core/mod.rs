@@ -1,3 +1,4 @@
+pub(crate) mod debug;
 pub(crate) mod error;
 mod generation;
 pub(crate) mod media;

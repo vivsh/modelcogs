@@ -2,8 +2,8 @@
 #[allow(dead_code)]
 #[path = "../examples/factory_decorator.rs"]
 mod decorator;
-use modelcogs::audio::stt::{SttClient, SttOptions};
-use modelcogs::audio::tts::{TtsClient, TtsOptions};
+use modelcogs::audio::speech::{SpeechClient, SpeechOptions};
+use modelcogs::audio::transcription::{TranscriptionClient, TranscriptionOptions};
 use modelcogs::audio::voice_clone::{VoiceCloneClient, VoiceCloneOptions};
 use modelcogs::audio::voice_design::{VoiceDesignClient, VoiceDesignOptions};
 use modelcogs::audio::{
@@ -50,8 +50,8 @@ impl ProviderFactory<LlmOptions> for Probe {
 probe!(EmbeddingOptions, EmbeddingClient, "embeddings");
 probe!(ImageOptions, ImageClient, "image");
 probe!(VideoOptions, VideoClient, "video");
-probe!(TtsOptions, TtsClient, "tts");
-probe!(SttOptions, SttClient, "stt");
+probe!(SpeechOptions, SpeechClient, "speech");
+probe!(TranscriptionOptions, TranscriptionClient, "transcription");
 probe!(VoiceDesignOptions, VoiceDesignClient, "voice_design");
 probe!(VoiceCloneOptions, VoiceCloneClient, "voice_clone");
 probe!(SoundOptions, SoundClient, "sound");
@@ -73,9 +73,9 @@ async fn forwards_all_capabilities() {
         .unwrap()
         .with_video_factory(Provider::Ollama, shared.clone())
         .unwrap()
-        .with_tts_factory(Provider::Ollama, shared.clone())
+        .with_speech_factory(Provider::Ollama, shared.clone())
         .unwrap()
-        .with_stt_factory(Provider::Ollama, shared.clone())
+        .with_transcription_factory(Provider::Ollama, shared.clone())
         .unwrap()
         .with_voice_design_factory(Provider::Ollama, shared.clone())
         .unwrap()
@@ -91,19 +91,19 @@ async fn forwards_all_capabilities() {
             let mut options=<$options>::default();
             options.provider_config=Some(serde_json::json!({"custom":1}));
             let error=factory.$method(url,options).await.err().unwrap();
-            assert_eq!(error.message(),concat!("forwarded ", stringify!($method)));
+            assert_eq!(error.message(),format!("forwarded {}", stringify!($method).trim_end_matches("_with")));
         }};
     }
-    check!(llm, LlmOptions);
-    check!(embeddings, EmbeddingOptions);
-    check!(image, ImageOptions);
-    check!(video, VideoOptions);
-    check!(tts, TtsOptions);
-    check!(stt, SttOptions);
-    check!(voice_design, VoiceDesignOptions);
-    check!(voice_clone, VoiceCloneOptions);
-    check!(sound, SoundOptions);
-    check!(music, MusicOptions);
+    check!(llm_with, LlmOptions);
+    check!(embeddings_with, EmbeddingOptions);
+    check!(image_with, ImageOptions);
+    check!(video_with, VideoOptions);
+    check!(speech_with, SpeechOptions);
+    check!(transcription_with, TranscriptionOptions);
+    check!(voice_design_with, VoiceDesignOptions);
+    check!(voice_clone_with, VoiceCloneOptions);
+    check!(sound_with, SoundOptions);
+    check!(music_with, MusicOptions);
 }
 
 /// An injected decorator forwards to real built-in construction without changing Options::create.
@@ -116,16 +116,16 @@ async fn builtin_decorator_is_local_to_its_registry() {
         )
         .unwrap();
     let raw = "ollama:///model?thinking=off&base_url=http://127.0.0.1:1";
-    let client = registry.llm(raw, LlmOptions::default()).await.unwrap();
+    let client = registry.llm_with(raw, LlmOptions::default()).await.unwrap();
     assert_eq!(client.options().name.as_deref(), Some("decorated"));
     assert_eq!(
         client.options().thinking,
-        Some(modelcogs::llm::ThinkingLevel::Off)
+        Some(modelcogs::ThinkingLevel::Off)
     );
     let direct = LlmOptions::default().create(raw).await.unwrap();
     assert_eq!(direct.options().name, None);
     let _embeddings = registry
-        .embeddings(
+        .embeddings_with(
             "ollama:///model?base_url=http://127.0.0.1:1",
             EmbeddingOptions::default(),
         )
@@ -157,11 +157,11 @@ async fn voice_factories_are_independent_and_reject_duplicate_bindings() {
         .with_catalog(&catalog)
         .unwrap();
     registry
-        .voice_design(design, Default::default())
+        .voice_design_with(design, Default::default())
         .await
         .unwrap();
     let disabled = registry
-        .voice_clone(clone, Default::default())
+        .voice_clone_with(clone, Default::default())
         .await
         .err()
         .unwrap();
@@ -183,7 +183,7 @@ async fn voice_factories_are_independent_and_reject_duplicate_bindings() {
         .with_catalog(&clone_catalog)
         .unwrap();
     registry
-        .voice_clone(clone, Default::default())
+        .voice_clone_with(clone, Default::default())
         .await
         .unwrap();
     assert!(
@@ -200,12 +200,12 @@ async fn direct_delegation_preserves_url_precedence() {
     let url = ModelUrl::parse("ollama:///demo?temperature=0.25&thinking=off").unwrap();
     let options = LlmOptions::default()
         .with_temperature(0.9)
-        .with_thinking(Some(modelcogs::llm::ThinkingLevel::High));
+        .with_thinking(modelcogs::ThinkingLevel::High);
     let client = BuiltinProviderFactory.create(&url, options).await.unwrap();
     assert_eq!(client.options().temperature, Some(0.25));
     assert_eq!(
         client.options().thinking,
-        Some(modelcogs::llm::ThinkingLevel::Off)
+        Some(modelcogs::ThinkingLevel::Off)
     );
     let error = BuiltinProviderFactory
         .create(&url, EmbeddingOptions::default())

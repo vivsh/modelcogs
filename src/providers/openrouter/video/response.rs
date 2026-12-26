@@ -70,7 +70,7 @@ pub(super) fn receipt(
         Provider::OpenRouter,
         model.into(),
         JobOperation::Video,
-    );
+    )?;
     receipt.status_url = Some(status_url.into());
     Ok(receipt)
 }
@@ -82,7 +82,7 @@ pub(super) fn polling_url(
     receipt: &JobReceipt,
     secrets: &[&str],
 ) -> Result<Url, ModelError> {
-    receipt.validate(Provider::OpenRouter, model, &JobOperation::Video)?;
+    receipt.validate(&Provider::OpenRouter, model, &JobOperation::Video)?;
     if valid_id(&receipt.id, secrets)
         && receipt.response_url.is_none()
         && receipt.cancel_url.is_none()

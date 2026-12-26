@@ -2,7 +2,6 @@
 use super::super::media;
 use crate::video::{Canvas, VideoInput, VideoOptions, VideoReference, VideoRequest};
 use crate::{ModelError, ModelUrl, Provider, images::ImageData};
-use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Map, Value, json};
 mod controls;
 
@@ -74,7 +73,7 @@ pub(super) fn payload(
                 instance.insert("lastFrame".into(), image(mapping, image_data)?);
             }
         }
-        VideoInput::TextToVideo | VideoInput::ReferenceToVideo { .. } => {
+        VideoInput::TextToVideo | VideoInput::ReferenceToVideo => {
             let references = request.references();
             let mut assets = Vec::with_capacity(references.len());
             for reference in references {
@@ -174,7 +173,7 @@ fn validate_roles(
                 inline(mapping, end)?;
             }
         }
-        VideoInput::TextToVideo | VideoInput::ReferenceToVideo { .. } => {
+        VideoInput::TextToVideo | VideoInput::ReferenceToVideo => {
             for r in references {
                 let VideoReference::Image(asset) = r else {
                     return Err(unsupported("Veo video guidance"));
@@ -188,40 +187,46 @@ fn validate_roles(
 }
 
 /// Checks the inline media representation and declared limits without decoding or fetching it.
-fn inline<'a>(
+fn inline(
     mapping: &crate::catalog::NativeVideoMapping,
-    value: &'a ImageData,
-) -> Result<(&'a str, &'a str), ModelError> {
-    let ImageData::Base64 { mime_type, data } = value else {
-        return Err(unsupported("Veo requires inline base64 images"));
-    };
-    if !mapping.inline_frame_mime_types.contains(mime_type) {
+    value: &ImageData,
+) -> Result<(), ModelError> {
+    let (mime_type, encoded_len) = value
+        .base64_info()
+        .ok_or_else(|| unsupported("Veo requires inline images"))?;
+    if !mapping
+        .inline_frame_mime_types
+        .iter()
+        .any(|mime| mime == mime_type)
+    {
         return Err(media::invalid(
             "video input image MIME type outside declared formats",
         ));
     }
-    if data.is_empty()
+    if encoded_len == 0
         || mapping
             .max_frame_base64_bytes
-            .is_some_and(|max| data.len() > max)
+            .is_some_and(|max| encoded_len > max)
     {
         return Err(media::invalid(
             "video input image must be nonempty and within the declared encoded size limit",
         ));
     }
-    Ok((mime_type, data))
+    Ok(())
 }
 
 /// Validates the caller's encoded image for use in either Gemini wire representation.
 fn checked_image<'a>(
     mapping: &crate::catalog::NativeVideoMapping,
     value: &'a ImageData,
-) -> Result<(&'a str, &'a str), ModelError> {
-    let (mime_type, data) = inline(mapping, value)?;
-    STANDARD
-        .decode(data)
-        .map_err(|_| media::invalid("invalid Veo image base64"))?;
-    Ok((mime_type, data))
+) -> Result<(&'a str, std::borrow::Cow<'a, str>), ModelError> {
+    inline(mapping, value)?;
+    value.validate_reference()?;
+    value
+        .base64_info()
+        .zip(value.base64_data())
+        .map(|((mime, _), data)| (mime, data))
+        .ok_or_else(|| unsupported("Veo requires inline images"))
 }
 
 /// Encodes a boundary frame in the existing Veo image representation.

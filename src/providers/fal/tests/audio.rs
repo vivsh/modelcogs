@@ -1,7 +1,7 @@
 use serde_json::json;
 
 use super::http::{json as reply, serve};
-use crate::audio::tts::{TtsOptions, TtsRequest};
+use crate::audio::speech::{SpeechOptions, SpeechRequest};
 use crate::core::ModelUrl;
 fn clone_request(data: Vec<u8>, mime: &str, text: &str) -> VoiceCloneRequest {
     VoiceCloneRequest::new(vec![
@@ -69,7 +69,7 @@ async fn qwen_audio(url: &ModelUrl, config: &serde_json::Value) -> Vec<u8> {
                 text: "Hello".into(),
                 description: "A warm voice".into(),
                 provider_config: Some(config.clone()),
-                ..Default::default()
+                ..VoiceDesignRequest::new("", "")
             })
             .await
             .unwrap()
@@ -102,9 +102,9 @@ async fn qwen_audio(url: &ModelUrl, config: &serde_json::Value) -> Vec<u8> {
             .1
             .into_owned()
     } else {
-        let client = crate::providers::create_tts_client(url, TtsOptions::default()).unwrap();
+        let client = crate::providers::create_tts_client(url, SpeechOptions::default()).unwrap();
         client
-            .finish_speech(&TtsRequest {
+            .finish_speech(&SpeechRequest {
                 input: "Hello".into(),
                 voice: Some(Voice {
                     scope: "fal/qwen3-tts-1.7b".into(),
@@ -114,7 +114,7 @@ async fn qwen_audio(url: &ModelUrl, config: &serde_json::Value) -> Vec<u8> {
                         reference_text: Some("Hello".into()),
                     },
                 }),
-                ..Default::default()
+                ..SpeechRequest::new("")
             })
             .await
             .unwrap()
@@ -276,13 +276,13 @@ async fn eleven_v3_complete_path() {
     let mut url = crate::catalog::fixture_url("fal:///fal-ai/elevenlabs/tts/eleven-v3").unwrap();
     url.base_url = Some(base);
     url.api_key = Some("test-secret".into());
-    let client = crate::providers::create_tts_client(&url, TtsOptions::default()).unwrap();
+    let client = crate::providers::create_tts_client(&url, SpeechOptions::default()).unwrap();
     let result = client
-        .finish_speech(&TtsRequest {
+        .finish_speech(&SpeechRequest {
             input: "[whispers] Hello 世界".into(),
             voice: Some(Voice::id("fal/elevenlabs", "Rachel")),
             provider_config: Some(json!({"stability":0.5})),
-            ..Default::default()
+            ..SpeechRequest::new("")
         })
         .await
         .unwrap();
@@ -317,12 +317,12 @@ async fn kokoro_complete_path() {
     let mut url = crate::catalog::fixture_url("fal:///fal-ai/kokoro/american-english").unwrap();
     url.base_url = Some(base);
     url.api_key = Some("test-secret".into());
-    let client = crate::providers::create_tts_client(&url, TtsOptions::default()).unwrap();
+    let client = crate::providers::create_tts_client(&url, SpeechOptions::default()).unwrap();
     let result = client
-        .finish_speech(&TtsRequest {
+        .finish_speech(&SpeechRequest {
             input: "Hello 世界".into(),
             voice: Some(Voice::id("fal/kokoro/american-english", "af_heart")),
-            ..Default::default()
+            ..SpeechRequest::new("")
         })
         .await
         .unwrap();
@@ -410,7 +410,7 @@ async fn extended_speech_endpoints_use_their_own_wire_contracts() {
             } else {
                 Voice::id(scope, "Kore")
             };
-        let mut request = TtsRequest::new("Hello".into()).with_voice(voice);
+        let mut request = SpeechRequest::new("Hello").with_voice(voice);
         if expected.get("voice_setting").is_some() {
             request.provider_config =
                 Some(json!({"voice_setting":{"voice_id":"old","emotion":"happy"}}));
@@ -418,7 +418,7 @@ async fn extended_speech_endpoints_use_their_own_wire_contracts() {
         if expected.get("style_instructions").is_some() {
             request.instructions = Some("Speak happily.".into());
         }
-        let client = crate::providers::create_tts_client(&url, TtsOptions::default()).unwrap();
+        let client = crate::providers::create_tts_client(&url, SpeechOptions::default()).unwrap();
         let audio = client.finish_speech(&request).await.unwrap();
         assert_eq!(audio.data, b"speech");
         assert_eq!(audio.mime_type, "audio/wav");

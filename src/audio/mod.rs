@@ -2,12 +2,10 @@ mod dispatch;
 mod speech_translator;
 mod translator;
 
-/// Speech synthesis and conversion. The legacy tts names alias these same types.
+/// Speech synthesis and conversion.
 pub mod speech;
 /// Speech transcription capability.
-pub mod stt;
-/// Speech synthesis capability.
-pub mod tts;
+pub mod transcription;
 /// Caller-owned voice identities and recordings.
 pub mod voice;
 /// Independent voice cloning.

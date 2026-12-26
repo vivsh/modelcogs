@@ -4,7 +4,7 @@ use serde_json::Value;
 use crate::core::ModelError;
 
 /// Options used when constructing a speech synthesis or conversion client.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 #[non_exhaustive]
 pub struct SpeechOptions {
     pub(crate) translator: crate::registry::translation::Selection<SpeechRequest>,
@@ -34,13 +34,13 @@ impl SpeechOptions {
     /// Builds a provider client for the given model URL.
     pub async fn create(self, model_url: &str) -> Result<SpeechClient, ModelError> {
         crate::registry::ProviderRegistry::standalone_for(model_url)?
-            .speech(model_url, self)
+            .speech_with(model_url, self)
             .await
     }
 }
 
 /// Compatibility name for the common audio encoding.
-pub use super::generation::AudioFormat as SpeechFormat;
+use super::generation::AudioFormat;
 
 /// Optional output and language requirements for one utterance.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -54,7 +54,7 @@ pub struct SpeechSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     language: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    format: Option<SpeechFormat>,
+    format: Option<AudioFormat>,
 }
 
 // JSON encodes non-finite floats as null, which would silently drop a requirement on restore.
@@ -88,12 +88,12 @@ impl SpeechSettings {
         self.language.as_deref()
     }
     /// Requests the specified audio encoding.
-    pub fn with_format(mut self, format: SpeechFormat) -> Self {
+    pub fn with_format(mut self, format: AudioFormat) -> Self {
         self.format = Some(format);
         self
     }
     /// Returns the requested encoding.
-    pub fn format(&self) -> Option<SpeechFormat> {
+    pub fn format(&self) -> Option<AudioFormat> {
         self.format
     }
     pub(crate) fn is_empty(&self) -> bool {
@@ -102,7 +102,7 @@ impl SpeechSettings {
 }
 
 /// Primary input for speech generation or performance-preserving voice conversion.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum SpeechInput {
@@ -138,43 +138,14 @@ impl From<&str> for SpeechInput {
     }
 }
 
-/// Preserve the earlier string wire format for text requests.
-mod input_wire {
-    use super::*;
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Wire {
-        Text(String),
-        Typed(SpeechInput),
-    }
-    pub(super) fn deserialize<'de, D: serde::Deserializer<'de>>(
-        d: D,
-    ) -> Result<SpeechInput, D::Error> {
-        Ok(match Wire::deserialize(d)? {
-            Wire::Text(text) => text.into(),
-            Wire::Typed(input) => input,
-        })
-    }
-    pub(super) fn serialize<S: serde::Serializer>(
-        input: &SpeechInput,
-        s: S,
-    ) -> Result<S::Ok, S::Error> {
-        match input {
-            SpeechInput::TextToSpeech { text } => text.serialize(s),
-            other => other.serialize(s),
-        }
-    }
-}
-
 /// Speech generation request.
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Clone, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct SpeechRequest {
     /// Per-request HTTPS completion callback for supported queued providers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) webhook_url: Option<String>,
     /// Primary speech input; empty or whitespace-only text is invalid.
-    #[serde(with = "input_wire")]
     pub(crate) input: SpeechInput,
     /// Scoped voice identity; omission uses a provider default only where supported.
     pub(crate) voice: Option<super::voice::Voice>,
@@ -191,7 +162,7 @@ pub struct SpeechRequest {
 }
 
 /// Completed synthesized or converted speech.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct SpeechResponse {
     /// MIME type describing the returned audio bytes.
@@ -226,10 +197,26 @@ impl SpeechOptions {
 }
 
 impl SpeechRequest {
+    /// Requests a portable output format.
+    pub fn with_format(mut self, format: AudioFormat) -> Self {
+        self.settings = self.settings.with_format(format);
+        self
+    }
+    /// Requests a portable spoken language.
+    pub fn with_language(mut self, language: impl Into<String>) -> Self {
+        self.settings = self.settings.with_language(language);
+        self
+    }
+    /// Requests a portable speech speed.
+    pub fn with_speed(mut self, speed: f64) -> Self {
+        self.settings = self.settings.with_speed(speed);
+        self
+    }
+
     /// Constructs required values; optional controls start unset.
-    pub fn new(input: SpeechInput) -> Self {
+    pub fn new(input: impl Into<SpeechInput>) -> Self {
         Self {
-            input,
+            input: input.into(),
             voice: None,
             format: None,
             language: None,
@@ -271,7 +258,7 @@ impl SpeechRequest {
     pub fn format(&self) -> Option<&str> {
         self.settings
             .format
-            .map(SpeechFormat::as_str)
+            .map(AudioFormat::as_str)
             .or(self.format.as_deref())
     }
     /// Returns the portable or legacy spoken-language tag.
@@ -340,18 +327,18 @@ impl SpeechRequest {
         self
     }
     /// Requests a legacy format or native preset. Use SpeechSettings for portable encodings.
-    pub fn with_format(mut self, value: String) -> Self {
-        self.format = Some(value);
+    pub fn with_native_format(mut self, value: impl Into<String>) -> Self {
+        self.format = Some(value.into());
         self
     }
     /// Sets the legacy top-level language selector, retaining its native override behavior.
-    pub fn with_language(mut self, value: String) -> Self {
-        self.language = Some(value);
+    pub fn with_native_language(mut self, value: impl Into<String>) -> Self {
+        self.language = Some(value.into());
         self
     }
     /// Sets `instructions` for this value.
-    pub fn with_instructions(mut self, value: String) -> Self {
-        self.instructions = Some(value);
+    pub fn with_instructions(mut self, value: impl Into<String>) -> Self {
+        self.instructions = Some(value.into());
         self
     }
     /// Sets `provider_config` for this value.
@@ -360,8 +347,8 @@ impl SpeechRequest {
         self
     }
     /// Requests a completion callback. Submission validates the URL and backend support.
-    pub fn with_webhook_url(mut self, value: String) -> Self {
-        self.webhook_url = Some(value);
+    pub fn with_webhook_url(mut self, value: impl Into<String>) -> Self {
+        self.webhook_url = Some(value.into());
         self
     }
 }
@@ -388,3 +375,5 @@ impl SpeechResponse {
 }
 
 pub use super::speech_translator::SpeechTranslator;
+
+crate::core::debug::private_debug!(SpeechInput, SpeechRequest, SpeechOptions, SpeechResponse);

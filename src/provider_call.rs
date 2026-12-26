@@ -224,3 +224,15 @@ fn prepare(
 #[cfg(test)]
 #[path = "tests/provider_call.rs"]
 mod tests;
+
+/// Supplies an empty map for ordinary calls and rejects headers before unsupported dispatches.
+pub(crate) fn backend_headers(
+    headers: Option<&HeaderMap>,
+    supported: impl FnOnce() -> bool,
+) -> Result<Cow<'_, HeaderMap>, ModelError> {
+    match headers {
+        Some(_) if !supported() => Err(unsupported()),
+        Some(headers) => Ok(Cow::Borrowed(headers)),
+        None => Ok(Cow::Owned(HeaderMap::new())),
+    }
+}

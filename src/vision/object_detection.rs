@@ -133,12 +133,13 @@ impl LocalRequest for DetectObjects<'_> {
 
 super::client::vision_client!(
     ObjectDetectionOptions,
-    object_detection,
+    object_detection_with,
     ObjectDetector,
     ErasedObjectDetection,
     DetectObjects,
     Vec<ObjectDetection>,
-    "object detection"
+    "object detection",
+    min_score
 );
 
 impl ObjectDetector {

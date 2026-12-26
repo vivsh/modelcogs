@@ -54,7 +54,7 @@ fn receipt<const CUSTOM: bool>(
         .as_str()
         .ok_or_else(|| ModelError::invalid("missing request_id", &raw))?;
     let video = op == JobOperation::Video;
-    let mut job = JobReceipt::new(id.into(), Provider::Fal, client.model.clone(), op);
+    let mut job = JobReceipt::new(id.into(), Provider::Fal, client.model.clone(), op)?;
     for (field, slot) in [
         ("status_url", &mut job.status_url),
         ("response_url", &mut job.response_url),
@@ -136,7 +136,7 @@ pub(super) async fn poll<T, const CUSTOM: bool>(
     op: &JobOperation,
     decode: impl FnOnce(Value) -> Result<T, ModelError>,
 ) -> Result<JobStatus<T>, ModelError> {
-    job.validate(Provider::Fal, &client.model, op)?;
+    job.validate(&Provider::Fal, &client.model, op)?;
     validate_routes(client, job)?;
     let video = op == &JobOperation::Video;
     let status = if video {

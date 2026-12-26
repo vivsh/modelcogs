@@ -2,10 +2,9 @@
 use modelcogs::embeddings::{EmbeddingOptions, FastEmbedOptions};
 use modelcogs::llm::{
     LlmBackend, LlmClient, LlmOptions, LlmOutput, LlmResponse, Message, ResponseFormat,
-    ThinkingLevel,
 };
 use modelcogs::registry::{ProviderFactory, ProviderRegistry};
-use modelcogs::{ErrorKind, ModelError, ModelUrl};
+use modelcogs::{ErrorKind, ModelError, ModelUrl, ThinkingLevel};
 use serde_json::json;
 
 struct Factory;
@@ -29,10 +28,14 @@ impl LlmBackend for Backend {
     fn options(&self) -> &LlmOptions {
         &self.options
     }
-    async fn execute(&self, messages: &[Message]) -> Result<LlmResponse, ModelError> {
+    async fn execute(
+        &self,
+        messages: &[Message],
+        _headers: &::http::HeaderMap,
+    ) -> Result<LlmResponse, ModelError> {
         Ok(LlmResponse::new(
             self.url.provider().clone(),
-            LlmOutput::Output(json!(messages.len())),
+            LlmOutput::Json(json!(messages.len())),
         ))
     }
 }
@@ -44,10 +47,10 @@ async fn external_llm_precedence_and_lifetimes() {
         .with_llm_factory(modelcogs::Provider::External("acme".into()), Factory)
         .unwrap();
     let client = registry
-        .llm(
+        .llm_with(
             "acme:///nested/model?thinking=off&temperature=0.2",
             LlmOptions::default()
-                .with_thinking(Some(ThinkingLevel::High))
+                .with_thinking(ThinkingLevel::High)
                 .with_temperature(0.9),
         )
         .await
@@ -60,7 +63,7 @@ async fn external_llm_precedence_and_lifetimes() {
     fn send<T: Send>(_: &T) {}
     let future = client.execute(&messages);
     send(&future);
-    assert!(matches!(future.await.unwrap().output, LlmOutput::Output(_)));
+    assert!(matches!(future.await.unwrap().output, LlmOutput::Json(_)));
 }
 
 /// Structured format setters replace the entire choice; typed native aliases cannot compete.
@@ -116,9 +119,9 @@ async fn media_rejects_llm_url_controls() {
         .unwrap();
     assert_eq!(
         registry
-            .tts(
+            .speech_with(
                 "acme:///m?temperature=0.1",
-                modelcogs::audio::tts::TtsOptions::default()
+                modelcogs::audio::speech::SpeechOptions::default()
             )
             .await
             .err()

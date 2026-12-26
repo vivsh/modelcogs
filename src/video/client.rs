@@ -29,17 +29,19 @@ impl VideoOptions {
     /// # async fn example() -> Result<(), modelcogs::ModelError> {
     /// let client = VideoOptions::default()
     ///     .create("fal:///fal-ai/kling-video/v3/pro/image-to-video").await?;
-    /// let request = VideoRequest::new("The character waves.".into(), VideoInput::ImageToVideo {
+    /// let request = VideoRequest::new("The character waves.", VideoInput::ImageToVideo {
     ///     start_image: ImageData::Url { url: "https://example.com/shot.png".into() },
     ///     end_image: None,
     /// });
-    /// let job = client.submit(&request).await?;
-    /// let output = client.poll(&job).await?;
+    /// if let modelcogs::Submission::Queued(receipt) = client.submit(&request).await? {
+    ///     let output = client.poll(&receipt).await?;
+    ///     println!("{output:?}");
+    /// }
     /// # Ok(()) }
     /// ```
     pub async fn create(self, model_url: &str) -> Result<VideoClient, ModelError> {
         crate::registry::ProviderRegistry::standalone_for(model_url)?
-            .video(model_url, self)
+            .video_with(model_url, self)
             .await
     }
 }

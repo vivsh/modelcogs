@@ -24,7 +24,7 @@ async fn switch_between_direct_and_queued() {
     ]);
     let brief = "Distant train whistle";
     let request =
-        SoundRequest::new(brief.into()).with_settings(SoundSettings::default().with_looped(false));
+        SoundRequest::new(brief).with_settings(SoundSettings::default().with_looped(false));
     let restored: SoundRequest =
         serde_json::from_value(serde_json::to_value(request).unwrap()).unwrap();
     for route in [STABLE, SEED] {
@@ -43,7 +43,7 @@ async fn switch_between_direct_and_queued() {
             Submission::Queued(receipt) => {
                 assert_eq!(route, STABLE);
                 assert_eq!(
-                    receipt.provider_model,
+                    receipt.provider_model(),
                     STABLE.strip_prefix("fal:///").unwrap()
                 );
                 assert!(wire.starts_with("POST /fal-ai/stable-audio-3/small/sfx/text-to-audio "));
@@ -95,7 +95,7 @@ async fn preserves_native_audio_controls() {
         reply(json!({"audio":{"url":"data:audio/flac;base64,YWJjZA=="}})),
         (200, "application/octet-stream", "abcd".into()),
     ]);
-    let req = SoundRequest::new("Rain".into());
+    let req = SoundRequest::new("Rain");
     let stable = SoundOptions::default()
         .with_provider_config(json!({"seed":1,"output_format":"flac"}))
         .create(&endpoint(STABLE, &base))
@@ -106,7 +106,7 @@ async fn preserves_native_audio_controls() {
             &req.clone()
                 .with_provider_config(json!({"seed":9,"sync_mode":true}))
                 .with_settings(SoundSettings::default().with_duration_seconds(25.5))
-                .with_webhook_url("https://app.example/done".into()),
+                .with_webhook_url("https://app.example/done"),
         )
         .await
         .unwrap()
@@ -156,7 +156,7 @@ async fn rejects_unsupported_sound_controls_locally() {
         return;
     }
     let (base, calls) = serve(vec![reply(ack(QUEUE))]);
-    let req = SoundRequest::new("Waves".into());
+    let req = SoundRequest::new("Waves");
     let duration = |s| {
         req.clone()
             .with_settings(SoundSettings::default().with_duration_seconds(s))
@@ -175,8 +175,7 @@ async fn rejects_unsupported_sound_controls_locally() {
         ),
         (
             SEED,
-            req.clone()
-                .with_webhook_url("https://app.example/done".into()),
+            req.clone().with_webhook_url("https://app.example/done"),
             ErrorKind::UnsupportedCapability,
         ),
         (
@@ -228,16 +227,14 @@ async fn direct_sound_has_no_receipt_and_checks_audio() {
         modelcogs::Provider::OpenRouter,
         "bytedance-seed/seed-audio-1-5".into(),
         modelcogs::JobOperation::Sound,
-    );
+    )
+    .unwrap();
     assert_eq!(
         seed.poll(&receipt).await.unwrap_err().kind(),
         ErrorKind::UnsupportedCapability
     );
     assert!(calls.try_recv().is_err());
-    let error = seed
-        .submit(&SoundRequest::new("Rain".into()))
-        .await
-        .unwrap_err();
+    let error = seed.submit(&SoundRequest::new("Rain")).await.unwrap_err();
     assert_eq!(error.kind(), ErrorKind::InvalidResponse);
     assert_eq!(error.http_status(), Some(200));
     assert!(error.response_body().unwrap().is_complete());
