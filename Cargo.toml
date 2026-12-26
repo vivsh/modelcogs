@@ -57,6 +57,7 @@ uuid = { version = "1", features = ["v7"] }
 rustix = { version = "1", features = ["fs"], optional = true }
 
 [dev-dependencies]
+tempfile = "3"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "test-util", "sync"] }
 

@@ -33,4 +33,8 @@ jobs:
           cd "$RUNNER_TEMP/package"
           export CARGO_TARGET_DIR="$RUNNER_TEMP/package-build"
           export LD_LIBRARY_PATH="$CARGO_TARGET_DIR/debug"
-          cargo test --features local-face-detection && cargo test --all-features
+          for feature in local-face-detection local-pose local-object-detection; do
+            cargo check --locked --no-default-features --features "$feature" --all-targets
+          done
+          cargo test --locked --features local-face-detection
+          cargo test --locked --all-features
