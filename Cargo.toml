@@ -5,7 +5,7 @@ edition = "2024"
 description = "Model execution, job receipts and scripted inference"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/vivsh/modelcogs"
-publish = false
+publish = ["crates-io"]
 
 [features]
 default = ["builtin-catalog"]

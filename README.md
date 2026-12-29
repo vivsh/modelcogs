@@ -12,11 +12,11 @@ The default feature, `builtin-catalog`, supplies compatibility mappings for stan
 
 ### Create a client for one model
 
-ModelCogs is unpublished. Add the Git dependency below or use an unpacked local copy.
+Add ModelCogs to your Cargo manifest.
 
 ```toml
 [dependencies]
-modelcogs = { git = "https://github.com/vivsh/modelcogs.git" }
+modelcogs = "0.1"
 ```
 
 Build one registry for the application and open a reusable client for each model. Use `ProviderRegistry::standard()?` for built-in transports and the compiled catalogue when enabled. The default method takes only the locator. Supply reusable settings with the corresponding `_with` method.
