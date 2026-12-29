@@ -18,6 +18,7 @@ pub use stream::{LlmEvent, LlmStream};
 mod tests;
 
 mod client;
+mod message;
 pub use client::{LlmBackend, LlmClient};
 
 pub(crate) mod output;

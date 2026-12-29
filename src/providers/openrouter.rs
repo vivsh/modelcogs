@@ -1,3 +1,4 @@
+use super::llm_message::{chat_user_message, push_chat_tool_images, validate_parts};
 use crate::core::error::http;
 use crate::llm::LlmBackend;
 mod measurement;
@@ -11,10 +12,12 @@ pub(crate) use video::{new_video_client, verify_openrouter_video_webhook};
 use reqwest::Client as HttpClient;
 use serde_json::{Value, json};
 
+#[cfg(test)]
+use crate::llm::Attachment;
 use crate::llm::{
-    Attachment, LlmClient, LlmOptions, LlmOutput, LlmResponse, Message, ModelError, ModelUrl,
-    Provider, Role, ThinkingLevel, TokenUsage, ToolCall, ToolChoice, ToolDefinition,
-    configured_base_url, decode_output_text, required_api_key, validate_tools,
+    LlmClient, LlmOptions, LlmOutput, LlmResponse, Message, ModelError, ModelUrl, Provider, Role,
+    ThinkingLevel, TokenUsage, ToolCall, ToolChoice, ToolDefinition, configured_base_url,
+    decode_output_text, required_api_key, validate_tools,
 };
 
 const DEFAULT_BASE_URL: &str = "https://openrouter.ai/api/v1";
@@ -143,9 +146,7 @@ impl ChatCompletionsClient {
         crate::llm::counting::validate_options(provider.clone(), &self.options)?;
         validate_history(messages)?;
         validate_tools(provider.clone(), &self.options.tools)?;
-        if *provider == Provider::WaveSpeed {
-            validate_wavespeed_attachments(messages)?;
-        }
+        validate_parts(provider, messages)?;
         let enabled =
             !self.options.tools.is_empty() && self.options.tool_choice != ToolChoice::Disabled;
         Ok(build_payload(
@@ -170,27 +171,6 @@ impl ChatCompletionsClient {
             headers,
         )
     }
-}
-
-/// Prevents unsupported WaveSpeed attachments from being dropped by the shared serializer.
-fn validate_wavespeed_attachments(messages: &[Message]) -> Result<(), ModelError> {
-    for message in messages {
-        for attachment in &message.attachments {
-            let supported_role = matches!(message.role, Role::User | Role::Tool { .. });
-            let supported_image = matches!(
-                attachment,
-                Attachment::Inline { mime_type, .. } | Attachment::Url { mime_type, .. }
-                    if mime_type.starts_with("image/")
-            );
-            if !(supported_role && supported_image) {
-                return Err(ModelError::unsupported(
-                    Provider::WaveSpeed,
-                    "this attachment; chat accepts inline or hosted images on user and tool messages",
-                ));
-            }
-        }
-    }
-    Ok(())
 }
 
 fn chat_completions_endpoint(base_url: &str) -> String {
@@ -300,9 +280,11 @@ fn build_messages(history: &[Message], preamble: Option<&str>) -> Vec<Value> {
 
     for msg in history {
         match &msg.role {
-            Role::System => out.push(json!({ "role": "system", "content": msg.content })),
-            Role::User => out.push(build_user_message(msg)),
-            Role::Assistant => out.push(json!({ "role": "assistant", "content": msg.content })),
+            Role::System => out.push(json!({ "role": "system", "content": msg.text_content() })),
+            Role::User => out.push(chat_user_message(msg)),
+            Role::Assistant => {
+                out.push(json!({ "role": "assistant", "content": msg.text_content() }))
+            }
             Role::AssistantToolCalls { calls } => {
                 let tool_calls: Vec<Value> = calls
                     .iter()
@@ -319,7 +301,7 @@ fn build_messages(history: &[Message], preamble: Option<&str>) -> Vec<Value> {
                     .collect();
                 out.push(json!({
                     "role": "assistant",
-                    "content": msg.content,
+                    "content": msg.text_content(),
                     "tool_calls": tool_calls,
                 }));
             }
@@ -327,62 +309,13 @@ fn build_messages(history: &[Message], preamble: Option<&str>) -> Vec<Value> {
                 out.push(json!({
                     "role": "tool",
                     "tool_call_id": call_id,
-                    "content": msg.content,
+                    "content": msg.text_content(),
                 }));
-                push_tool_attachment_messages(&mut out, &msg.attachments);
+                push_chat_tool_images(&mut out, msg);
             }
         }
     }
     out
-}
-
-/// Serializes user text and supported attachments in provider content format.
-fn build_user_message(message: &Message) -> Value {
-    if message.attachments.is_empty() {
-        return json!({ "role": "user", "content": message.content });
-    }
-
-    let mut parts = Vec::with_capacity(
-        message.attachments.len() + if message.content.is_empty() { 0 } else { 1 },
-    );
-    parts.extend(message.attachments.iter().filter_map(image_part));
-    if !message.content.is_empty() {
-        parts.push(json!({ "type": "text", "text": message.content }));
-    }
-    json!({ "role": "user", "content": parts })
-}
-
-fn push_tool_attachment_messages(out: &mut Vec<Value>, attachments: &[Attachment]) {
-    for part in attachments.iter().filter_map(image_part) {
-        out.push(json!({
-            "role": "user",
-            "content": [part]
-        }));
-    }
-}
-
-/// Serializes supported image attachments and omits unsupported attachment forms.
-fn image_part(att: &Attachment) -> Option<Value> {
-    let url = match att {
-        Attachment::Inline { mime_type, data } if mime_type.starts_with("image/") => {
-            Some(format!("data:{mime_type};base64,{data}"))
-        }
-        Attachment::Url { mime_type, url } if mime_type.starts_with("image/") => Some(url.clone()),
-        Attachment::Inline { mime_type, .. } | Attachment::Url { mime_type, .. } => {
-            tracing::warn!(mime_type = %mime_type, "Chat Completions attachment support is image-only; dropping attachment");
-            None
-        }
-        Attachment::File { path, .. } => {
-            tracing::warn!(path = %path, "file attachment was not materialized before Chat Completions serialization; dropping");
-            None
-        }
-    }?;
-    Some(json!({
-        "type": "image_url",
-        "image_url": {
-            "url": url,
-        }
-    }))
 }
 
 /// Serializes enabled tool definitions and their parameter schemas for this provider.

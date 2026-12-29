@@ -66,13 +66,7 @@ fn all_adapters_measure_complete_history() {
             },
         ] {
             let messages = [
-                Message {
-                    key: None,
-                    role,
-                    content: marker.clone(),
-                    attachments: vec![],
-                    usage: None,
-                },
+                Message::new(role, marker.clone()),
                 Message::tool_output("1".into(), "retained result"),
                 Message::user("reminder and current"),
             ];

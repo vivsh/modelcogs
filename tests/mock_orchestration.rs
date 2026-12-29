@@ -402,7 +402,7 @@ async fn director_to_tools_to_media_to_recovered_video_billing_and_final_movie()
         }))
         .image(IMAGE).generate_and_wait(Reply::ok(ImageResponse::new(vec![fixture_image()])).matching("tool prompt", |r: &ImageRequest| r.prompt() == "hero"))
         .llm(FALLBACK).execute(Reply::ok(LlmResponse::new(Provider::OpenAi, LlmOutput::Json(json!({"line":"नमस्ते"})))).matching("tool result follows matching call", |messages: &[Message]| {
-            matches!(messages.last(), Some(message) if matches!(&message.role, Role::Tool { call_id } if call_id == "tool-01") && message.content == "portrait ready")
+            matches!(messages.last(), Some(message) if matches!(&message.role, Role::Tool { call_id } if call_id == "tool-01") && matches!(message.parts(), [modelcogs::llm::MessagePart::Text(text)] if text == "portrait ready"))
                 && matches!(messages.get(1).map(|message| &message.role), Some(Role::AssistantToolCalls { calls }) if calls[0].id == "tool-01")
         }))
         .speech(SPEECH).submit(Reply::ok(SpeechResponse::new("audio/wav".into(), WAV.to_vec())).matching("director line", |r: &SpeechRequest| r.text_input().is_ok_and(|text| text == "नमस्ते")))

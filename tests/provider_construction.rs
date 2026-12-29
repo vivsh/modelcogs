@@ -1,11 +1,11 @@
-//! Black-box parity fixtures using the public API shared with the pre-migration release.
+//! Black-box provider construction, request and response fixtures through the public API.
 #[path = "../src/providers/fal/tests/http.rs"]
 mod http;
 
 use futures_util::StreamExt;
 use modelcogs::{
     Provider,
-    llm::{LlmEvent, LlmOptions, LlmOutput, Message, TokenCountSource},
+    llm::{LlmEvent, LlmOptions, LlmOutput, Message, MessagePart, Role, TokenCountSource},
 };
 use serde_json::{Value, json};
 
@@ -157,3 +157,119 @@ async fn alias_preserves_counting_and_streaming_after_registry_drop() {
 
 #[path = "support/catalog.rs"]
 mod catalog_fixture;
+
+/// Round-trips a complete answer and compares the ordered dispatch payload on both entry points.
+#[tokio::test]
+async fn multipart_user_order_reaches_direct_http_adapters() {
+    let input = [Message::from_parts(
+        Role::User,
+        [
+            MessagePart::text("Approved"),
+            MessagePart::inline("image/png", b"a"),
+            MessagePart::text("Current"),
+            MessagePart::inline("image/png", b"b"),
+            MessagePart::text("Compare"),
+        ],
+    )];
+    let chat = json!({"choices":[{"message":{"content":"Compared"},"finish_reason":"stop"}]});
+    let chat_parts = json!([
+        {"type":"text", "text":"Approved"},
+        {"type":"image_url", "image_url":{"url":"data:image/png;base64,YQ=="}},
+        {"type":"text", "text":"Current"},
+        {"type":"image_url", "image_url":{"url":"data:image/png;base64,Yg=="}},
+        {"type":"text", "text":"Compare"}
+    ]);
+    for (model, pointer, expected, answer) in [
+        (
+            "openrouter:///vendor/model",
+            "/messages/0/content",
+            chat_parts.clone(),
+            chat.clone(),
+        ),
+        (
+            "wavespeed:///vendor/model",
+            "/messages/0/content",
+            chat_parts.clone(),
+            chat.clone(),
+        ),
+        ("ollama:///model", "/messages/0/content", chat_parts, chat),
+        (
+            "openai:///model",
+            "/input/0/content",
+            json!([
+                {"type":"input_text","text":"Approved"},
+                {"type":"input_image","image_url":"data:image/png;base64,YQ=="},
+                {"type":"input_text","text":"Current"},
+                {"type":"input_image","image_url":"data:image/png;base64,Yg=="},
+                {"type":"input_text","text":"Compare"}
+            ]),
+            json!({"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"Compared"}]}]}),
+        ),
+        (
+            "anthropic:///model",
+            "/messages/0/content",
+            json!([
+                {"type":"text","text":"Approved"},
+                {"type":"image","source":{"type":"base64","media_type":"image/png","data":"YQ=="}},
+                {"type":"text","text":"Current"},
+                {"type":"image","source":{"type":"base64","media_type":"image/png","data":"Yg=="}},
+                {"type":"text","text":"Compare"}
+            ]),
+            json!({"content":[{"type":"text","text":"Compared"}],"stop_reason":"end_turn"}),
+        ),
+    ] {
+        let (base, calls) = http::serve(vec![
+            http::json(answer),
+            (
+                400,
+                "application/json",
+                r#"{"error":{"message":"fixture stops after stream startup"}}"#.into(),
+            ),
+        ]);
+        let url = format!("{model}?base_url={base}&api_key_env=CARGO_PKG_VERSION");
+        let client = LlmOptions::default().create(&url).await.unwrap();
+        let response = client
+            .execute(&input)
+            .await
+            .unwrap_or_else(|error| panic!("{model}: {error:?}"));
+        assert_eq!(response.text().unwrap(), "Compared", "{model}");
+        let error = client.stream(&input).await.err().unwrap();
+        assert_eq!(error.http_status(), Some(400), "{model}");
+        let requests: Vec<_> = calls.try_iter().collect();
+        assert_eq!(requests.len(), 2, "{model}");
+        for wire in requests {
+            let body: Value = serde_json::from_str(wire.split_once("\r\n\r\n").unwrap().1).unwrap();
+            assert_eq!(body.pointer(pointer), Some(&expected), "{model}");
+        }
+    }
+}
+
+/// An unmaterialized file fails at the indexed message part on both entry points.
+#[tokio::test]
+async fn multipart_invalid_parts_fail_before_dispatch() {
+    let messages = [Message::user("Read").with_file("image/png", "/caller-owned.png")];
+    for route in [
+        "anthropic:///model",
+        "openai:///model",
+        "openrouter:///vendor/model",
+        "wavespeed:///vendor/model",
+        "ollama:///model",
+    ] {
+        let url = format!("{route}?base_url=http://127.0.0.1:1&api_key_env=CARGO_PKG_VERSION");
+        let client = LlmOptions::default().create(&url).await.unwrap();
+        for error in [
+            client.execute(&messages).await.err().unwrap(),
+            client.stream(&messages).await.err().unwrap(),
+        ] {
+            assert_eq!(
+                error.kind(),
+                modelcogs::ErrorKind::UnsupportedCapability,
+                "{route}"
+            );
+            assert!(
+                error.to_string().contains("message 0 part 1"),
+                "{route}: {error}"
+            );
+        }
+    }
+}

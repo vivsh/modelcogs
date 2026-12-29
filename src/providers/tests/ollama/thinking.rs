@@ -37,8 +37,14 @@ async fn exact_thinking_wire_mapping() {
             expected.is_some()
         );
         assert!(payload.get("think").is_none());
-        assert_eq!(payload["messages"][0]["content"], messages[0].content);
-        assert_eq!(payload["messages"][1]["content"], messages[1].content);
+        assert_eq!(
+            payload["messages"][0]["content"],
+            messages[0].text_content().as_ref()
+        );
+        assert_eq!(
+            payload["messages"][1]["content"],
+            messages[1].text_content().as_ref()
+        );
         assert!(requests.try_recv().is_err());
     }
 }

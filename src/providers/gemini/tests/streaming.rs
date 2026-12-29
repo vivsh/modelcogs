@@ -563,3 +563,78 @@ async fn header_dispatch_matches_sdk() {
         );
     }
 }
+
+/// The SDK sends the same ordered multimodal prompt for execution, streaming and counting.
+#[tokio::test]
+async fn multipart_inputs_keep_order_through_sdk() {
+    let history = [Message::from_parts(
+        Role::User,
+        [
+            MessagePart::text("Approved"),
+            MessagePart::inline("image/png", b"a"),
+            MessagePart::text("Current"),
+            MessagePart::url("image/png", "https://example.com/b.png"),
+            MessagePart::text("Compare"),
+        ],
+    )];
+    let answer = chunk(json!([{"text":"Compared"}]), json!("STOP"));
+    let (execute_base, execute_requests) =
+        crate::providers::tests::http::serve(200, answer.clone());
+    let (stream_base, stream_requests) =
+        crate::providers::tests::http::serve_content(200, "text/event-stream", frame(answer));
+    let (count_base, count_requests) =
+        crate::providers::tests::http::serve(200, json!({"totalTokens": 17}));
+    let options = LlmOptions::default();
+    let headers = ::http::HeaderMap::new();
+    let result = client(execute_base, options.clone())
+        .execute(&history, &headers)
+        .await
+        .unwrap();
+    assert_eq!(result.text().unwrap(), "Compared");
+    let streaming = client(stream_base, options.clone());
+    let mut events = streaming.stream(&history, &headers).await.unwrap();
+    assert!(
+        matches!(events.next().await.unwrap().unwrap(), LlmEvent::TextDelta { text } if text == "Compared")
+    );
+    assert!(
+        matches!(events.next().await.unwrap().unwrap(), LlmEvent::Completed { response }
+        if response.text().unwrap() == "Compared")
+    );
+    assert!(events.next().await.is_none());
+    let count = client(count_base, options)
+        .count_tokens(&history, &headers)
+        .await
+        .unwrap();
+    assert_eq!(count.input_tokens, 17);
+
+    let expected = json!([
+        {"text":"Approved"},
+        {"inlineData":{"mimeType":"image/png","data":"YQ=="}},
+        {"text":"Current"},
+        {"fileData":{"mimeType":"image/png","fileUri":"https://example.com/b.png"}},
+        {"text":"Compare"}
+    ]);
+    for (requests, path) in [
+        (execute_requests, "/contents/0/parts"),
+        (stream_requests, "/contents/0/parts"),
+        (count_requests, "/generateContentRequest/contents/0/parts"),
+    ] {
+        let wire = requests.recv().unwrap();
+        let body: Value = serde_json::from_str(wire.split_once("\r\n\r\n").unwrap().1).unwrap();
+        assert_eq!(body.pointer(path), Some(&expected), "{path}");
+    }
+}
+
+#[tokio::test]
+async fn multipart_unmaterialized_file_is_diagnosed_before_sdk_dispatch() {
+    let messages = [Message::user("Read").with_file("image/png", "/caller-owned.png")];
+    let client = client("http://127.0.0.1:1".into(), LlmOptions::default());
+    let headers = ::http::HeaderMap::new();
+    for error in [
+        client.execute(&messages, &headers).await.err().unwrap(),
+        client.stream(&messages, &headers).await.err().unwrap(),
+    ] {
+        assert_eq!(error.kind(), crate::ErrorKind::UnsupportedCapability);
+        assert!(error.to_string().contains("message 0 part 1"));
+    }
+}

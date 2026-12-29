@@ -2,6 +2,7 @@ mod anthropic;
 mod elevenlabs;
 pub(super) mod fal;
 mod gemini;
+mod llm_message;
 pub(crate) use gemini::verify_gemini_video_webhook;
 mod ollama;
 #[cfg(any(

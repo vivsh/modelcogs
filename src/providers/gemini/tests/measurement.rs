@@ -20,13 +20,7 @@ fn includes_system_instructions_and_excludes_options_for_content() {
             .with_max_output_tokens(17),
     );
     let messages = [
-        Message {
-            key: None,
-            role: Role::System,
-            content: "retained summary".into(),
-            attachments: vec![],
-            usage: None,
-        },
+        Message::new(Role::System, "retained summary"),
         Message::user("current"),
     ];
     let request = request::build_request(&c.client, &c.url.model, &c.options, &messages, false)
@@ -126,13 +120,7 @@ async fn full_native_count_matches_generation_request() {
         .build()
         .unwrap();
     let messages = [
-        Message {
-            key: None,
-            role: Role::System,
-            content: "summary".into(),
-            attachments: vec![],
-            usage: None,
-        },
+        Message::new(Role::System, "summary"),
         Message::user("current"),
     ];
     let expected = serde_json::to_value(

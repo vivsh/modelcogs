@@ -82,11 +82,11 @@ async fn executes_json_chat_with_vision_and_typed_controls() {
     assert!(request.get("reasoning").is_none());
     assert_eq!(request["response_format"]["json_schema"]["schema"], schema);
     assert_eq!(
-        request["messages"][0]["content"][0]["image_url"]["url"],
+        request["messages"][0]["content"][1]["image_url"]["url"],
         "https://example.com/lamp.png"
     );
     assert_eq!(
-        request["messages"][0]["content"][1]["text"],
+        request["messages"][0]["content"][0]["text"],
         "Label this image"
     );
 }

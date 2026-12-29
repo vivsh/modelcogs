@@ -27,7 +27,7 @@ pub(crate) fn validate_measurement(
         ));
     }
     for message in messages {
-        for attachment in &message.attachments {
+        for attachment in message.attachments() {
             let supported = remote
                 && match (&provider, &message.role, attachment) {
                     (

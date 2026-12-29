@@ -219,6 +219,33 @@ For interactive output, consume `stream` with `futures_util::StreamExt`. Display
 
 `estimate_tokens` estimates the full request locally. `count_tokens` asks a supported provider for its count. The corresponding `*_content_tokens` methods measure a standalone message. Estimates can differ from a model's tokenizer. [Streaming and tool-call example](examples/llm_streaming.rs)
 
+#### Ordered text and media
+
+Build one message from parts when a label or instruction belongs next to a particular image. The same message works with `execute` and `stream`.
+
+```rust
+use modelcogs::llm::{LlmOptions, Message, MessagePart, Role};
+
+async fn compare(before_png: &[u8], after_png: &[u8]) -> Result<String, modelcogs::ModelError> {
+    let message = Message::from_parts(Role::User, [
+        MessagePart::text("Approved design:"),
+        MessagePart::inline("image/png", before_png),
+        MessagePart::text("Current build:"),
+        MessagePart::inline("image/png", after_png),
+        MessagePart::text("List the visible differences."),
+    ]);
+    let client = LlmOptions::default()
+        .create("openrouter:///openai/gpt-5.4-nano").await?;
+    Ok(client.execute(&[message]).await?.text()?.to_owned())
+}
+```
+
+Select a vision model on OpenRouter, WaveSpeedAI, OpenAI, Anthropic, Gemini, or Ollama. Use `MessagePart::url` for hosted media when the selected route accepts it. Ollama requires inline image data. Gemini's native content parts can also carry supported audio, video, or documents. Resolve caller-owned file paths before dispatch. An unsupported attachment reports its message and part indices. [Ollama compatible API](https://docs.ollama.com/api/openai-compatibility) · [Gemini content parts](https://aistudio.google.com/api-reference/generate-content#Resource:Content)
+
+`Message::user("Hello")` is the text-only form. The attachment builders append after the current parts. To migrate code that produced images before text, build the media parts first and then add the text with `Message::from_parts`. Custom backends and mocks borrow the same list through `message.parts()`. Tool results carry their text first, followed by any supporting attachments.
+
+Saved messages with `content` and `attachments` still load with their previous ordering. Serialization uses that format when it represents the exact sequence, and writes `parts` for new orderings. Local token estimates require text-only input. Use a supported provider's count endpoint when it accepts every part.
+
 #### WaveSpeedAI
 
 Set `WAVESPEED_API_KEY` and use the full model ID in a `wavespeed:///` URL. The language model client uses WaveSpeedAI's Chat Completions endpoint at `https://llm.wavespeed.ai/v1`. [WaveSpeedAI LLM quickstart](https://wavespeed.ai/docs/llm-service-quick-start)

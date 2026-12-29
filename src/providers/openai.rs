@@ -1,3 +1,4 @@
+use super::llm_message::{image_location, json_user_message, validate_parts};
 use crate::audio::speech::SpeechBackend;
 use crate::audio::transcription::TranscriptionBackend;
 use crate::core::error::http;
@@ -478,7 +479,7 @@ fn validate_history(messages: &[Message]) -> Result<(), ModelError> {
             "history ends with assistant tool calls without tool results",
         ));
     }
-    Ok(())
+    validate_parts(&Provider::OpenAi, messages)
 }
 
 /// Constructs provider wire input, including enabled tools, schemas and generation settings.
@@ -535,12 +536,15 @@ fn build_input(messages: &[Message]) -> Vec<Value> {
     let mut input = Vec::new();
     for msg in messages {
         match &msg.role {
-            Role::System => input.push(json!({ "role": "system", "content": msg.content })),
-            Role::User => input.push(build_user_input(msg)),
-            Role::Assistant => input.push(json!({ "role": "assistant", "content": msg.content })),
+            Role::System => input.push(json!({ "role": "system", "content": msg.text_content() })),
+            Role::User => input.push(json_user_message(msg, "input_text", openai_image_content)),
+            Role::Assistant => {
+                input.push(json!({ "role": "assistant", "content": msg.text_content() }))
+            }
             Role::AssistantToolCalls { calls } => {
-                if !msg.content.is_empty() {
-                    input.push(json!({ "role": "assistant", "content": msg.content }));
+                let text = msg.text_content();
+                if !text.is_empty() {
+                    input.push(json!({ "role": "assistant", "content": text }));
                 }
                 for call in calls {
                     input.push(json!({
@@ -555,70 +559,27 @@ fn build_input(messages: &[Message]) -> Vec<Value> {
                 input.push(json!({
                     "type": "function_call_output",
                     "call_id": call_id,
-                    "output": msg.content,
+                    "output": msg.text_content(),
                 }));
-                push_tool_attachment_inputs(&mut input, &msg.attachments);
+                push_tool_attachment_inputs(&mut input, msg);
             }
         }
     }
     input
 }
 
-/// Serializes a user message with supported images and text.
-fn build_user_input(msg: &Message) -> Value {
-    if msg.attachments.is_empty() {
-        return json!({ "role": "user", "content": msg.content });
-    }
-
-    let mut content = msg
-        .attachments
-        .iter()
-        .filter_map(openai_image_content)
-        .collect::<Vec<_>>();
-    if !msg.content.is_empty() {
-        content.push(json!({ "type": "input_text", "text": msg.content }));
-    }
-    json!({ "role": "user", "content": content })
-}
-
 /// Adds supported tool-produced images as user content after the tool result.
-fn push_tool_attachment_inputs(input: &mut Vec<Value>, attachments: &[Attachment]) {
-    for image_url in attachments.iter().filter_map(openai_image_url) {
-        input.push(json!({
-            "role": "user",
-            "content": [{
-                "type": "input_image",
-                "image_url": image_url,
-            }]
-        }));
-    }
+fn push_tool_attachment_inputs(input: &mut Vec<Value>, message: &Message) {
+    input.extend(
+        message
+            .attachments()
+            .filter_map(openai_image_content)
+            .map(|part| json!({"role":"user","content":[part]})),
+    );
 }
 
-fn openai_image_content(att: &Attachment) -> Option<Value> {
-    openai_image_url(att).map(|image_url| {
-        json!({
-            "type": "input_image",
-            "image_url": image_url,
-        })
-    })
-}
-
-/// Resolves supported image data or URLs; unsupported attachment forms are omitted.
-fn openai_image_url(att: &Attachment) -> Option<String> {
-    match att {
-        Attachment::Inline { mime_type, data } if mime_type.starts_with("image/") => {
-            Some(format!("data:{mime_type};base64,{data}"))
-        }
-        Attachment::Url { mime_type, url } if mime_type.starts_with("image/") => Some(url.clone()),
-        Attachment::Inline { mime_type, .. } | Attachment::Url { mime_type, .. } => {
-            tracing::warn!(mime_type = %mime_type, "OpenAI attachment support is image-only for this path; dropping attachment");
-            None
-        }
-        Attachment::File { path, .. } => {
-            tracing::warn!(path = %path, "file attachment was not materialized before OpenAI serialization; dropping");
-            None
-        }
-    }
+fn openai_image_content(image: &Attachment) -> Option<Value> {
+    image_location(image).map(|url| json!({"type":"input_image","image_url":url}))
 }
 
 /// Serializes enabled tool definitions and their parameter schemas for this provider.

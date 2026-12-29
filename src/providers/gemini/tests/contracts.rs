@@ -1,4 +1,5 @@
 use super::super::*;
+use crate::llm::MessagePart;
 use serde_json::json;
 
 fn make_call(id: &str, name: &str) -> ToolCall {
@@ -21,16 +22,16 @@ fn build_messages_user_only() {
 /// User attachments are converted into Gemini inline or file parts.
 #[test]
 fn build_messages_user_with_attachment_adds_inline_part() {
-    let history = vec![Message {
-        key: None,
-        role: Role::User,
-        content: "describe this".into(),
-        attachments: vec![Attachment::Inline {
-            mime_type: "image/png".into(),
-            data: "aGVsbG8=".into(),
-        }],
-        usage: None,
-    }];
+    let history = vec![Message::from_parts(
+        Role::User,
+        [
+            MessagePart::Attachment(Attachment::Inline {
+                mime_type: "image/png".into(),
+                data: "aGVsbG8=".into(),
+            }),
+            MessagePart::text("describe this"),
+        ],
+    )];
     let msgs = build_gemini_messages(&history);
     let parts = msgs[0]
         .content
@@ -71,24 +72,18 @@ fn build_messages_history_in_order() {
 #[test]
 fn build_messages_tool_role_included() {
     let history = vec![
-        Message {
-            key: None,
-            role: Role::AssistantToolCalls {
+        Message::new(
+            Role::AssistantToolCalls {
                 calls: vec![make_call("call-42", "read_file")],
             },
-            content: String::new(),
-            attachments: Vec::new(),
-            usage: None,
-        },
-        Message {
-            key: None,
-            role: Role::Tool {
+            String::new(),
+        ),
+        Message::new(
+            Role::Tool {
                 call_id: "call-42".into(),
             },
-            content: r#"{"temp":22}"#.into(),
-            attachments: Vec::new(),
-            usage: None,
-        },
+            r#"{"temp":22}"#,
+        ),
     ];
     let msgs = build_gemini_messages(&history);
     assert_eq!(msgs.len(), 2);
@@ -101,24 +96,18 @@ fn build_messages_tool_role_included() {
 fn build_messages_continue_after_tool_result() {
     let history = vec![
         Message::user(r#"{"goal":"ship","known_context":[]}"#),
-        Message {
-            key: None,
-            role: Role::AssistantToolCalls {
+        Message::new(
+            Role::AssistantToolCalls {
                 calls: vec![make_call("c1", "project_outline")],
             },
-            content: String::new(),
-            attachments: Vec::new(),
-            usage: None,
-        },
-        Message {
-            key: None,
-            role: Role::Tool {
+            String::new(),
+        ),
+        Message::new(
+            Role::Tool {
                 call_id: "c1".into(),
             },
-            content: r#"{"files":[]}"}"#.into(),
-            attachments: Vec::new(),
-            usage: None,
-        },
+            r#"{"files":[]}"}"#,
+        ),
     ];
     let msgs = build_gemini_messages(&history);
     assert_eq!(msgs.len(), 3);
@@ -128,24 +117,18 @@ fn build_messages_continue_after_tool_result() {
 #[test]
 fn build_messages_keeps_tool_response_and_reminder_separate() {
     let history = vec![
-        Message {
-            key: None,
-            role: Role::AssistantToolCalls {
+        Message::new(
+            Role::AssistantToolCalls {
                 calls: vec![make_call("c1", "project_outline")],
             },
-            content: String::new(),
-            attachments: Vec::new(),
-            usage: None,
-        },
-        Message {
-            key: None,
-            role: Role::Tool {
+            String::new(),
+        ),
+        Message::new(
+            Role::Tool {
                 call_id: "c1".into(),
             },
-            content: r#"{"result":"ok"}"#.into(),
-            attachments: Vec::new(),
-            usage: None,
-        },
+            r#"{"result":"ok"}"#,
+        ),
         Message::user("<system-reminder><critical>call final_answer</critical></system-reminder>"),
     ];
 

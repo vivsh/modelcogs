@@ -1,3 +1,4 @@
+use super::llm_message::{chat_user_message, push_chat_tool_images, validate_parts};
 use crate::core::error::http;
 use crate::llm::LlmBackend;
 mod measurement;
@@ -16,10 +17,12 @@ use crate::embeddings::{
     EmbeddingBackend, EmbeddingClient, EmbeddingOptions, EmbeddingRequest, EmbeddingResponse,
 };
 
+#[cfg(test)]
+use crate::llm::Attachment;
 use crate::llm::{
-    Attachment, LlmClient, LlmOptions, LlmOutput, LlmResponse, Message, ModelError, ModelUrl,
-    Provider, Role, ThinkingLevel, TokenUsage, ToolCall, ToolChoice, ToolDefinition,
-    configured_base_url, decode_output_text, optional_api_key, parse_json_output, validate_tools,
+    LlmClient, LlmOptions, LlmOutput, LlmResponse, Message, ModelError, ModelUrl, Provider, Role,
+    ThinkingLevel, TokenUsage, ToolCall, ToolChoice, ToolDefinition, configured_base_url,
+    decode_output_text, optional_api_key, parse_json_output, validate_tools,
 };
 
 const DEFAULT_BASE_URL: &str = "http://localhost:11434";
@@ -276,7 +279,7 @@ fn validate_history(messages: &[Message]) -> Result<(), ModelError> {
             "history ends with assistant tool calls without tool results",
         ));
     }
-    Ok(())
+    validate_parts(&Provider::Ollama, messages)
 }
 
 /// Constructs provider wire input, including enabled tools, schemas and generation settings.
@@ -362,14 +365,16 @@ fn build_messages(
 
     for msg in history {
         match &msg.role {
-            Role::System => out.push(json!({ "role": "system", "content": msg.content })),
-            Role::User => out.push(build_user_message(msg)),
-            Role::Assistant => out.push(json!({ "role": "assistant", "content": msg.content })),
+            Role::System => out.push(json!({ "role": "system", "content": msg.text_content() })),
+            Role::User => out.push(chat_user_message(msg)),
+            Role::Assistant => {
+                out.push(json!({ "role": "assistant", "content": msg.text_content() }))
+            }
             Role::AssistantToolCalls { calls } => {
                 let tool_calls = build_call_history(calls);
                 out.push(json!({
                     "role": "assistant",
-                    "content": msg.content,
+                    "content": msg.text_content(),
                     "tool_calls": tool_calls,
                 }));
             }
@@ -377,9 +382,9 @@ fn build_messages(
                 out.push(json!({
                     "role": "tool",
                     "tool_call_id": call_id,
-                    "content": msg.content,
+                    "content": msg.text_content(),
                 }));
-                push_tool_attachment_messages(&mut out, &msg.attachments);
+                push_chat_tool_images(&mut out, msg);
             }
         }
     }
@@ -415,55 +420,6 @@ fn combined_system_message(preamble: Option<&str>, schema_hint: Option<&Value>) 
         )),
         (None, None) => None,
     }
-}
-
-/// Serializes user text and supported attachments in provider content format.
-fn build_user_message(message: &Message) -> Value {
-    let content = &message.content;
-    if message.attachments.is_empty() {
-        return json!({ "role": "user", "content": content });
-    }
-
-    let mut parts =
-        Vec::with_capacity(message.attachments.len() + if content.is_empty() { 0 } else { 1 });
-    parts.extend(message.attachments.iter().filter_map(ollama_image_part));
-    if !content.is_empty() {
-        parts.push(json!({ "type": "text", "text": content }));
-    }
-    json!({ "role": "user", "content": parts })
-}
-
-fn push_tool_attachment_messages(out: &mut Vec<Value>, attachments: &[Attachment]) {
-    for part in attachments.iter().filter_map(ollama_image_part) {
-        out.push(json!({
-            "role": "user",
-            "content": [part]
-        }));
-    }
-}
-
-/// Serializes supported images and omits unsupported attachment forms.
-fn ollama_image_part(att: &Attachment) -> Option<Value> {
-    let url = match att {
-        Attachment::Inline { mime_type, data } if mime_type.starts_with("image/") => {
-            Some(format!("data:{mime_type};base64,{data}"))
-        }
-        Attachment::Url { mime_type, url } if mime_type.starts_with("image/") => Some(url.clone()),
-        Attachment::Inline { mime_type, .. } | Attachment::Url { mime_type, .. } => {
-            tracing::warn!(mime_type = %mime_type, "Ollama attachment support is image-only for this path; dropping attachment");
-            None
-        }
-        Attachment::File { path, .. } => {
-            tracing::warn!(path = %path, "file attachment was not materialized before Ollama serialization; dropping");
-            None
-        }
-    }?;
-    Some(json!({
-        "type": "image_url",
-        "image_url": {
-            "url": url,
-        }
-    }))
 }
 
 /// Serializes enabled tool definitions and their parameter schemas for this provider.

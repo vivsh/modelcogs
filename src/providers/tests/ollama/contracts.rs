@@ -1,4 +1,5 @@
 use super::super::*;
+use crate::llm::MessagePart;
 use serde_json::json;
 
 /// Verifies custom base url builds ollama endpoints.
@@ -18,16 +19,16 @@ fn custom_base_url_builds_ollama_endpoints() {
 #[test]
 fn user_attachments_use_content_parts() {
     let messages = build_messages(
-        &[Message {
-            key: None,
-            role: Role::User,
-            content: "describe this".into(),
-            attachments: vec![Attachment::Inline {
-                mime_type: "image/png".into(),
-                data: "aGVsbG8=".into(),
-            }],
-            usage: None,
-        }],
+        &[Message::from_parts(
+            Role::User,
+            [
+                MessagePart::Attachment(Attachment::Inline {
+                    mime_type: "image/png".into(),
+                    data: "aGVsbG8=".into(),
+                }),
+                MessagePart::text("describe this"),
+            ],
+        )],
         None,
         None,
     );
@@ -40,18 +41,16 @@ fn user_attachments_use_content_parts() {
 #[test]
 fn tool_attachments_become_synthetic_user_images() {
     let messages = build_messages(
-        &[Message {
-            key: None,
-            role: Role::Tool {
+        &[Message::new(
+            Role::Tool {
                 call_id: "call-1".into(),
             },
-            content: "done".into(),
-            attachments: vec![Attachment::Inline {
-                mime_type: "image/png".into(),
-                data: "aGVsbG8=".into(),
-            }],
-            usage: None,
-        }],
+            "done",
+        )
+        .with_attachment(Attachment::Inline {
+            mime_type: "image/png".into(),
+            data: "aGVsbG8=".into(),
+        })],
         None,
         None,
     );
@@ -65,9 +64,8 @@ fn tool_attachments_become_synthetic_user_images() {
 fn build_messages_keep_tool_result_and_reminder_separate() {
     let messages = build_messages(
         &[
-            Message {
-                key: None,
-                role: Role::AssistantToolCalls {
+            Message::new(
+                Role::AssistantToolCalls {
                     calls: vec![ToolCall {
                         id: "call-1".into(),
                         name: "lookup".into(),
@@ -75,10 +73,8 @@ fn build_messages_keep_tool_result_and_reminder_separate() {
                         thought_signatures: None,
                     }],
                 },
-                content: String::new(),
-                attachments: Vec::new(),
-                usage: None,
-            },
+                String::new(),
+            ),
             Message::tool_output("call-1".into(), r#"{"ok":true}"#),
             Message::user("FINAL TURN: call final_answer"),
         ],

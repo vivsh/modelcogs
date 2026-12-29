@@ -4,26 +4,43 @@
 
 use futures_util::StreamExt;
 use modelcogs::ModelError;
-use modelcogs::llm::{LlmEvent, LlmOptions, LlmOutput, LlmResponse, Message, ToolDefinition};
+use modelcogs::llm::{
+    LlmEvent, LlmOptions, LlmOutput, LlmResponse, Message, MessagePart, Role, ToolDefinition,
+};
 use serde_json::json;
 
 /// Accepts an explicit model URL and prompt; without them, prints usage without generating.
 #[tokio::main]
 async fn main() -> Result<(), ModelError> {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    if args.len() != 2 {
-        println!("Usage: cargo run --example llm_streaming -- <model-url> <prompt>");
-        return Ok(());
-    }
-    let client = LlmOptions::default()
-        .with_tools(vec![ToolDefinition::new(
-            "get_weather",
-            "Get the weather for a city",
-            json!({"type":"object", "properties":{"city":{"type":"string"}}, "required":["city"]}),
-        )])
-        .create(&args[0])
-        .await?;
-    let mut events = client.stream(&[Message::user(&args[1])]).await?;
+    let (route, options, message) = match args.as_slice() {
+        [route, prompt] => (
+            route,
+            LlmOptions::default().with_tools(vec![ToolDefinition::new(
+                "get_weather",
+                "Get the weather for a city",
+                json!({"type":"object", "properties":{"city":{"type":"string"}}, "required":["city"]}),
+            )]),
+            Message::user(prompt),
+        ),
+        [route, prompt, before_png_url, after_png_url] => (
+            route,
+            LlmOptions::default(),
+            Message::from_parts(Role::User, [
+                MessagePart::text("Approved design:"),
+                MessagePart::url("image/png", before_png_url),
+                MessagePart::text("Current build:"),
+                MessagePart::url("image/png", after_png_url),
+                MessagePart::text(prompt),
+            ]),
+        ),
+        _ => {
+            println!("Usage: cargo run --example llm_streaming -- <model-url> <prompt> [<before-png-url> <after-png-url>]");
+            return Ok(());
+        }
+    };
+    let client = options.create(route).await?;
+    let mut events = client.stream(&[message]).await?;
     while let Some(event) = events.next().await {
         match event? {
             LlmEvent::TextDelta { text } => print!("{text}"),

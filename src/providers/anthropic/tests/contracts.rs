@@ -1,4 +1,5 @@
 use super::super::*;
+use crate::llm::MessagePart;
 use serde_json::json;
 
 /// Verifies custom base url builds anthropic messages endpoint.
@@ -44,9 +45,8 @@ fn formats_unstructured_http_errors() {
 fn messages_encode_tool_exchange() {
     let msgs = build_messages(&[
         Message::user("hi"),
-        Message {
-            key: None,
-            role: Role::AssistantToolCalls {
+        Message::new(
+            Role::AssistantToolCalls {
                 calls: vec![ToolCall {
                     id: "toolu_1".into(),
                     name: "lookup".into(),
@@ -54,10 +54,8 @@ fn messages_encode_tool_exchange() {
                     thought_signatures: None,
                 }],
             },
-            content: "checking".into(),
-            attachments: Vec::new(),
-            usage: None,
-        },
+            "checking",
+        ),
         Message::tool_output("toolu_1".into(), r#"{"ok":true}"#),
     ]);
     assert_eq!(msgs[1]["content"][1]["type"], "tool_use");
@@ -68,9 +66,8 @@ fn messages_encode_tool_exchange() {
 #[test]
 fn messages_keep_tool_result_and_reminder_separate() {
     let msgs = build_messages(&[
-        Message {
-            key: None,
-            role: Role::AssistantToolCalls {
+        Message::new(
+            Role::AssistantToolCalls {
                 calls: vec![ToolCall {
                     id: "toolu_1".into(),
                     name: "lookup".into(),
@@ -78,10 +75,8 @@ fn messages_keep_tool_result_and_reminder_separate() {
                     thought_signatures: None,
                 }],
             },
-            content: String::new(),
-            attachments: Vec::new(),
-            usage: None,
-        },
+            String::new(),
+        ),
         Message::tool_output("toolu_1".into(), r#"{"ok":true}"#),
         Message::user("<system-reminder><critical>call final_answer</critical></system-reminder>"),
     ]);
@@ -170,16 +165,16 @@ fn payload_with_json_response_and_no_output_schema_requests_json_textually() {
 /// User attachments are emitted as Anthropic image blocks ahead of text.
 #[test]
 fn user_attachments_use_image_blocks() {
-    let msgs = build_messages(&[Message {
-        key: None,
-        role: Role::User,
-        content: "describe this".into(),
-        attachments: vec![Attachment::Inline {
-            mime_type: "image/png".into(),
-            data: "aGVsbG8=".into(),
-        }],
-        usage: None,
-    }]);
+    let msgs = build_messages(&[Message::from_parts(
+        Role::User,
+        [
+            MessagePart::Attachment(Attachment::Inline {
+                mime_type: "image/png".into(),
+                data: "aGVsbG8=".into(),
+            }),
+            MessagePart::text("describe this"),
+        ],
+    )]);
 
     assert_eq!(msgs[0]["content"][0]["type"], "image");
     assert_eq!(msgs[0]["content"][1]["type"], "text");

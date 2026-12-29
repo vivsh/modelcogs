@@ -1,4 +1,5 @@
 use super::super::*;
+use crate::llm::MessagePart;
 use serde_json::json;
 
 /// Verifies custom base url builds openai responses endpoint.
@@ -77,28 +78,13 @@ fn payload_with_json_response_and_no_output_schema_uses_json_object_mode() {
     assert_eq!(payload["text"]["format"]["type"], "json_object");
 }
 
-/// Non-image attachments are ignored on the OpenAI image-only wire path.
+/// The image-only adapter rejects unsupported media before dispatch.
 #[test]
-fn non_image_user_attachments_are_dropped() {
-    let payload = build_payload(
-        "custom-model",
-        &LlmOptions::default(),
-        &[Message {
-            key: None,
-            role: Role::User,
-            content: "describe this".into(),
-            attachments: vec![Attachment::Inline {
-                mime_type: "application/pdf".into(),
-                data: "aGVsbG8=".into(),
-            }],
-            usage: None,
-        }],
-        false,
-    );
-
-    assert_eq!(payload["input"][0]["role"], "user");
-    assert_eq!(payload["input"][0]["content"].as_array().unwrap().len(), 1);
-    assert_eq!(payload["input"][0]["content"][0]["type"], "input_text");
+fn non_image_user_attachments_fail_preflight() {
+    let message = Message::user("describe this").with_inline("application/pdf", b"hello");
+    let error = validate_history(&[message]).unwrap_err();
+    assert_eq!(error.kind(), crate::ErrorKind::UnsupportedCapability);
+    assert!(error.to_string().contains("message 0 part 1"));
 }
 
 /// User attachments are encoded as OpenAI `input_image` content items.
@@ -107,16 +93,16 @@ fn user_attachments_use_content_array() {
     let payload = build_payload(
         "custom-model",
         &LlmOptions::default(),
-        &[Message {
-            key: None,
-            role: Role::User,
-            content: "describe this".into(),
-            attachments: vec![Attachment::Inline {
-                mime_type: "image/png".into(),
-                data: "aGVsbG8=".into(),
-            }],
-            usage: None,
-        }],
+        &[Message::from_parts(
+            Role::User,
+            [
+                MessagePart::Attachment(Attachment::Inline {
+                    mime_type: "image/png".into(),
+                    data: "aGVsbG8=".into(),
+                }),
+                MessagePart::text("describe this"),
+            ],
+        )],
         false,
     );
 
@@ -129,9 +115,8 @@ fn user_attachments_use_content_array() {
 #[test]
 fn build_input_keeps_tool_output_and_reminder_separate() {
     let input = build_input(&[
-        Message {
-            key: None,
-            role: Role::AssistantToolCalls {
+        Message::new(
+            Role::AssistantToolCalls {
                 calls: vec![ToolCall {
                     id: "call_1".into(),
                     name: "lookup".into(),
@@ -139,10 +124,8 @@ fn build_input_keeps_tool_output_and_reminder_separate() {
                     thought_signatures: None,
                 }],
             },
-            content: String::new(),
-            attachments: Vec::new(),
-            usage: None,
-        },
+            String::new(),
+        ),
         Message::tool_output("call_1".into(), r#"{"ok":true}"#),
         Message::user("FINAL TURN: call final_answer"),
     ]);

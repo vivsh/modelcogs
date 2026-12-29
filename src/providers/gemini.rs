@@ -29,8 +29,8 @@ use serde_json::Value;
 
 use crate::llm::schema;
 use crate::llm::{
-    Attachment, LlmClient, LlmOptions, LlmOutput, LlmResponse, Message, ModelError, ModelUrl,
-    Provider, Role, TokenUsage, ToolCall, ToolChoice, ToolDefinition, decode_output_text,
+    Attachment, LlmClient, LlmOptions, LlmOutput, LlmResponse, Message, MessagePart, ModelError,
+    ModelUrl, Provider, Role, TokenUsage, ToolCall, ToolChoice, ToolDefinition, decode_output_text,
     validate_tools,
 };
 
@@ -83,16 +83,17 @@ fn build_gemini_messages(history: &[Message]) -> Vec<GeminiMessage> {
                 i += 1;
             }
             Role::Assistant => {
-                msgs.push(GeminiMessage::model(&history[i].content));
+                msgs.push(GeminiMessage::model(history[i].text_content()));
                 i += 1;
             }
             Role::AssistantToolCalls { calls } => {
                 let mut message = tool_calls_to_message(calls);
-                if !history[i].content.is_empty() {
+                let text = history[i].text_content();
+                if !text.is_empty() {
                     message.content.parts.get_or_insert_default().insert(
                         0,
                         Part::Text {
-                            text: history[i].content.clone(),
+                            text: text.into_owned(),
                             thought: None,
                             thought_signature: None,
                         },
@@ -111,7 +112,7 @@ fn build_gemini_messages(history: &[Message]) -> Vec<GeminiMessage> {
     msgs
 }
 
-/// Translates supported attachments into Gemini parts; unmaterialized files are omitted.
+/// Translates a validated attachment into a Gemini part.
 fn gemini_part_from_attachment(att: &Attachment) -> Option<Part> {
     match att {
         Attachment::Inline { mime_type, data } => Some(Part::InlineData {
@@ -124,31 +125,30 @@ fn gemini_part_from_attachment(att: &Attachment) -> Option<Part> {
                 file_uri: url.clone(),
             },
         }),
-        Attachment::File { path, .. } => {
-            tracing::warn!(path = %path, "file attachment was not materialized before Gemini serialization; dropping");
-            None
-        }
+        Attachment::File { .. } => None,
     }
 }
 
-/// Preserves user text and supported attachments in a Gemini content message.
+/// Encodes one Gemini user turn with ordered text and media parts.
 fn user_to_message(message: &Message) -> GeminiMessage {
-    if message.attachments.is_empty() {
-        return GeminiMessage::user(message.content.clone());
+    if message.parts().is_empty() {
+        return GeminiMessage::user("");
     }
-
-    let mut parts = message
-        .attachments
+    let parts = message
+        .parts()
         .iter()
-        .filter_map(gemini_part_from_attachment)
-        .collect::<Vec<_>>();
-    if !message.content.is_empty() {
-        parts.push(Part::Text {
-            text: message.content.clone(),
-            thought: None,
-            thought_signature: None,
-        });
-    }
+        .filter_map(|part| match part {
+            MessagePart::Text(text) if !text.is_empty() || message.parts().len() == 1 => {
+                Some(Part::Text {
+                    text: text.clone(),
+                    thought: None,
+                    thought_signature: None,
+                })
+            }
+            MessagePart::Text(_) => None,
+            MessagePart::Attachment(attachment) => gemini_part_from_attachment(attachment),
+        })
+        .collect();
     GeminiMessage {
         content: Content {
             parts: Some(parts),
@@ -212,13 +212,12 @@ fn tool_responses_to_message(history: &[Message], start: usize) -> (GeminiMessag
         let call = resolve_tool_call(&history[..start], call_id);
         let name = call.map_or(call_id.as_str(), |call| call.name.as_str());
         let mut function_response =
-            GeminiFunctionResponse::new(name, tool_response_object(&history[i].content));
+            GeminiFunctionResponse::new(name, tool_response_object(&history[i].text_content()));
         function_response.id = call.and_then(|call| native_tool_call_id(&call.id));
         parts.push(Part::FunctionResponse { function_response });
         // Append any attachments produced by this tool call as additional parts.
         for part in history[i]
-            .attachments
-            .iter()
+            .attachments()
             .filter_map(gemini_part_from_attachment)
         {
             parts.push(part);

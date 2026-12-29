@@ -63,7 +63,7 @@ fn tool_result_json_types_use_object_transport() {
         };
         assert_eq!(function_response.name, "lookup");
         assert_eq!(function_response.response.as_ref(), Some(&expected));
-        assert_eq!(history[2].content, original);
+        assert_eq!(history[2].text_content().as_ref(), original);
     }
 }
 
@@ -114,7 +114,7 @@ async fn array_tool_result_survives_generation_and_streaming_wire() -> Result<()
             payload["contents"][2]["parts"][0]["functionResponse"],
             json!({"name":"lookup","response":{"output":[{"id":1}]}})
         );
-        assert_eq!(history[2].content, r#"[{"id":1}]"#);
+        assert_eq!(history[2].text_content().as_ref(), r#"[{"id":1}]"#);
     }
     Ok(())
 }

@@ -19,7 +19,7 @@ pub(super) fn build_request(
         messages
             .iter()
             .filter(|m| matches!(m.role, Role::System))
-            .map(|m| m.content.clone()),
+            .map(|m| m.text_content().into_owned()),
     );
     if !system.is_empty() {
         builder = builder.with_system_prompt(system.join("\n\n"));
@@ -97,5 +97,5 @@ fn validate_request(options: &LlmOptions, messages: &[Message]) -> Result<(), Mo
             "messages must be nonempty and end without unresolved tool calls",
         ));
     }
-    Ok(())
+    crate::providers::llm_message::validate_parts(&Provider::Gemini, messages)
 }

@@ -25,7 +25,10 @@ async fn json_input_and_output_round_trip() {
     assert!(matches!(result.output,LlmOutput::Json(v) if v==output));
     let wire = requests.try_recv().unwrap();
     let payload: Value = serde_json::from_str(wire.split_once("\r\n\r\n").unwrap().1).unwrap();
-    assert_eq!(payload["messages"][1]["content"], input_message.content);
+    assert_eq!(
+        payload["messages"][1]["content"],
+        input_message.text_content().as_ref()
+    );
     assert_eq!(
         serde_json::from_str::<Value>(payload["messages"][1]["content"].as_str().unwrap()).unwrap(),
         input

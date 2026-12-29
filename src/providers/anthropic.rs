@@ -1,3 +1,4 @@
+use super::llm_message::{json_user_message, validate_parts};
 use crate::llm::LlmBackend;
 mod measurement;
 mod streaming;
@@ -193,7 +194,7 @@ fn validate_history(messages: &[Message]) -> Result<(), ModelError> {
             "history ends with assistant tool calls without tool results",
         ));
     }
-    Ok(())
+    validate_parts(&Provider::Anthropic, messages)
 }
 
 /// Constructs provider wire input, including enabled tools, schemas and generation settings.
@@ -236,7 +237,7 @@ fn build_system(options: &LlmOptions, messages: &[Message]) -> Option<Value> {
     }
     for msg in messages {
         if matches!(msg.role, Role::System) {
-            system.push(msg.content.clone());
+            system.push(msg.text_content().into_owned());
         }
     }
     if options.wants_json_output() {
@@ -276,12 +277,15 @@ fn build_messages(messages: &[Message]) -> Vec<Value> {
     for msg in messages {
         match &msg.role {
             Role::System => {}
-            Role::User => out.push(build_user_message(msg)),
-            Role::Assistant => out.push(json!({ "role": "assistant", "content": msg.content })),
+            Role::User => out.push(json_user_message(msg, "text", anthropic_image_block)),
+            Role::Assistant => {
+                out.push(json!({ "role": "assistant", "content": msg.text_content() }))
+            }
             Role::AssistantToolCalls { calls } => {
                 let mut content = Vec::new();
-                if !msg.content.is_empty() {
-                    content.push(json!({ "type": "text", "text": msg.content }));
+                let text = msg.text_content();
+                if !text.is_empty() {
+                    content.push(json!({ "type": "text", "text": text }));
                 }
                 for call in calls {
                     content.push(json!({
@@ -294,8 +298,11 @@ fn build_messages(messages: &[Message]) -> Vec<Value> {
                 out.push(json!({ "role": "assistant", "content": content }));
             }
             Role::Tool { call_id } => {
-                let mut content = anthropic_image_blocks(&msg.attachments);
-                content.push(json!({ "type": "text", "text": msg.content }));
+                let mut content: Vec<_> = msg
+                    .attachments()
+                    .filter_map(anthropic_image_block)
+                    .collect();
+                content.push(json!({ "type": "text", "text": msg.text_content() }));
                 out.push(json!({
                     "role": "user",
                     "content": [{
@@ -310,53 +317,18 @@ fn build_messages(messages: &[Message]) -> Vec<Value> {
     out
 }
 
-/// Serializes user text and supported attachments in provider content format.
-fn build_user_message(msg: &Message) -> Value {
-    if msg.attachments.is_empty() {
-        return json!({ "role": "user", "content": msg.content });
-    }
-
-    let mut content = anthropic_image_blocks(&msg.attachments);
-    if !msg.content.is_empty() {
-        content.push(json!({ "type": "text", "text": msg.content }));
-    }
-    json!({ "role": "user", "content": content })
-}
-
-fn anthropic_image_blocks(attachments: &[Attachment]) -> Vec<Value> {
-    attachments
-        .iter()
-        .filter_map(anthropic_image_block)
-        .collect()
-}
-
-/// Serializes supported image sources and omits unsupported attachment forms.
-fn anthropic_image_block(att: &Attachment) -> Option<Value> {
-    match att {
-        Attachment::Inline { mime_type, data } if mime_type.starts_with("image/") => Some(json!({
+/// Serializes a validated image source for user or tool content.
+fn anthropic_image_block(attachment: &Attachment) -> Option<Value> {
+    match attachment {
+        Attachment::Inline { mime_type, data } => Some(json!({
             "type": "image",
-            "source": {
-                "type": "base64",
-                "media_type": mime_type,
-                "data": data,
-            }
+            "source": {"type":"base64", "media_type":mime_type, "data":data}
         })),
-        Attachment::Url { mime_type, url } if mime_type.starts_with("image/") => Some(json!({
+        Attachment::Url { url, .. } => Some(json!({
             "type": "image",
-            "source": {
-                "type": "url",
-                "media_type": mime_type,
-                "url": url,
-            }
+            "source": {"type":"url", "url":url}
         })),
-        Attachment::Inline { mime_type, .. } | Attachment::Url { mime_type, .. } => {
-            tracing::warn!(mime_type = %mime_type, "Anthropic attachment support is image-only for this path; dropping attachment");
-            None
-        }
-        Attachment::File { path, .. } => {
-            tracing::warn!(path = %path, "file attachment was not materialized before Anthropic serialization; dropping");
-            None
-        }
+        Attachment::File { .. } => None,
     }
 }
 

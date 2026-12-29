@@ -32,7 +32,10 @@ async fn thinking_levels_reach_wire() {
             expected.map(|effort| json!({"effort":effort})).as_ref()
         );
         assert!(payload.get("reasoning_effort").is_none());
-        assert_eq!(payload["messages"][0]["content"], message.content);
+        assert_eq!(
+            payload["messages"][0]["content"],
+            message.text_content().as_ref()
+        );
         assert!(requests.try_recv().is_err());
     }
 }
